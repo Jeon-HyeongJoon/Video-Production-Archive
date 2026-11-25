@@ -6,12 +6,16 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"strings"
 	"time"
 
+	"videoarchive/internal/application/archiveintakeworkspace"
 	"videoarchive/internal/application/archiveworkspace"
 	"videoarchive/internal/core/command"
 	"videoarchive/internal/core/job"
+	"videoarchive/internal/core/vocabulary"
+	"videoarchive/internal/core/workflow"
 )
 
 var ErrFailureReviewChanged = errors.New("there is no matching current failure to acknowledge")
@@ -30,6 +34,9 @@ type failureReview struct {
 	WorkID   string            `json:"work_id"`
 	Kind     Kind              `json:"work_kind"`
 	Failures []reviewedFailure `json:"failures"`
+	// Pin all observed Jobs through commit while preserving the identity of
+	// existing acknowledgments for the same terminal failure evidence.
+	observedJobs map[string]uint64
 }
 
 func (r failureReview) token() string {
@@ -61,6 +68,31 @@ func reviewer(actor command.Actor) bool {
 	return strings.TrimSpace(actor.ID) != "" && (actor.Type == command.HumanActor || actor.Type == command.ArchivistActor)
 }
 
+// A failed step can strand its dependent steps in QUEUED. Independent
+// branches that can still run, or already hold execution, keep the Job open.
+func jobHasPendingSteps(state job.State) bool {
+	var steps map[string]*workflow.Step
+	for _, item := range state.Steps {
+		step := item.Workflow
+		if step.State.Terminal() {
+			continue
+		}
+		if step.State != workflow.Queued {
+			return true
+		}
+		if steps == nil {
+			steps = make(map[string]*workflow.Step, len(state.Steps))
+			for i := range state.Steps {
+				steps[state.Steps[i].Workflow.ID] = &state.Steps[i].Workflow
+			}
+		}
+		if step.Ready(steps) {
+			return true
+		}
+	}
+	return false
+}
+
 // The disposable Job projection can briefly lag the command ledger. Issue a
 // token only for a failure the reader actually sees at its current revision.
 func currentReviewFailure(state job.State, summary archiveworkspace.JobSummary) (reviewedFailure, bool) {
@@ -80,11 +112,15 @@ func currentReviewFailure(state job.State, summary archiveworkspace.JobSummary) 
 	return reviewedFailure{}, false
 }
 
-func (view *View) projectFailureReview(jobs map[string]reviewedFailure, acknowledged map[string]bool) {
-	if view.Summary.State != StateFailed || view.Summary.ReplacementWorkID != "" || len(view.Failures) == 0 {
+func (view *View) projectFailureReview(jobs map[string]reviewedFailure, acknowledged map[string]bool, drive archiveintakeworkspace.DriveView) {
+	if view.Summary.State != StateFailed || view.Summary.ReplacementWorkID != "" || len(view.Failures) == 0 ||
+		view.Summary.HoldCount > 0 || driveHasPendingReviewWork(drive) {
 		return
 	}
-	review := failureReview{WorkID: view.Summary.WorkID, Kind: view.Summary.Kind}
+	review := failureReview{WorkID: view.Summary.WorkID, Kind: view.Summary.Kind, observedJobs: make(map[string]uint64, len(view.Children))}
+	for _, child := range view.Children {
+		review.observedJobs[child.Job.JobID] = child.Job.Revision
+	}
 	// Failures inherit the stable ordering of the work's children.
 	for _, item := range view.Failures {
 		failure, ok := jobs[item.JobID]
@@ -96,6 +132,21 @@ func (view *View) projectFailureReview(jobs map[string]reviewedFailure, acknowle
 	view.review = review
 	view.Summary.FailureReviewToken = review.token()
 	view.Summary.FailureAcknowledged = acknowledged[view.Summary.FailureReviewToken]
+}
+
+func driveHasPendingReviewWork(drive archiveintakeworkspace.DriveView) bool {
+	if drive.StageTwoRemaining > 0 || drive.ArchiveRunState == "TRANSCRIPTION_READY" || driveNeedsReview(drive) {
+		return true
+	}
+	for _, folder := range drive.Folders {
+		// Before inspection finishes, the drive also lists selected folder
+		// names with no decision. A failed inspection cannot start those Jobs.
+		if folder.DecisionID != "" && folder.Disposition != vocabulary.OrganizationExcludeFromRun &&
+			folder.TranscriptionJobID == "" && (!folder.StepState.Terminal() || folder.CanAddTranscription) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) AcknowledgeFailure(ctx context.Context, workID, reviewToken string, actor command.Actor, requestID string) error {
@@ -135,7 +186,7 @@ func (s *Service) AcknowledgeFailure(ctx context.Context, workID, reviewToken st
 			return command.Change{}, err
 		}
 		return command.Change{
-			Revision: 1, State: payload, ObservedRevisions: view.review.jobRevisions(),
+			Revision: 1, State: payload, ObservedRevisions: view.review.observedJobs,
 			Events: []command.Event{{EventID: key + ":event", EventType: "WorkFailureAcknowledged", Payload: envelope.Parameters}},
 		}, nil
 	})
@@ -152,16 +203,11 @@ func (s *Service) AcknowledgeFailure(ctx context.Context, workID, reviewToken st
 		if current.Summary.FailureAcknowledged {
 			return s.recordRepeatedReview(envelope, current.review)
 		}
+		if errors.Is(err, command.ErrRevisionConflict) {
+			return ErrFailureReviewChanged
+		}
 	}
 	return err
-}
-
-func (r failureReview) jobRevisions() map[string]uint64 {
-	revisions := make(map[string]uint64, len(r.Failures))
-	for _, failure := range r.Failures {
-		revisions[failure.JobID] = failure.JobRevision
-	}
-	return revisions
 }
 
 // A second reviewer gets an auditable receipt for their own request without
@@ -176,7 +222,7 @@ func (s *Service) recordRepeatedReview(envelope command.Envelope, review failure
 		return err
 	}
 	if !found {
-		revisions := review.jobRevisions()
+		revisions := maps.Clone(review.observedJobs)
 		revisions[envelope.TargetID] = 1
 		result := command.Result{CommandID: envelope.CommandID, TargetID: envelope.TargetID, Revision: 1}
 		err = s.commands.Commit(envelope.IdempotencyKey, command.Commit{

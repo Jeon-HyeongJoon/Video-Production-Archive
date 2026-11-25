@@ -199,6 +199,8 @@ type DriveView struct {
 	DiscoveredFolders          []FolderView
 	StorageCandidates          []StorageView
 	CompletedWork              []CompletedWorkView
+	// Earlier runs on the same drive can still have their own open decisions.
+	HoldsByArchiveRun map[string]int `json:"-"`
 }
 
 type OverrideCommand struct {

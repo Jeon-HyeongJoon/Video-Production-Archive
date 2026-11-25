@@ -178,7 +178,7 @@ func (service *Service) Projection(ctx context.Context) ([]DriveView, error) {
 	if err != nil {
 		return nil, err
 	}
-	completedByDrive, err := service.completedWork(ctx, receipts, organizationJobs)
+	historyByDrive, err := service.workHistory(ctx, receipts, organizationJobs)
 	if err != nil {
 		return nil, err
 	}
@@ -354,7 +354,10 @@ func (service *Service) Projection(ctx context.Context) ([]DriveView, error) {
 		if state.view.ConnectionWorkerID == "" {
 			state.view.ConnectionWorkerID = state.view.WorkerID
 		}
-		state.view.CompletedWork = append(state.view.CompletedWork, completedByDrive[state.view.WorkspaceDriveID]...)
+		if history := historyByDrive[state.view.WorkspaceDriveID]; history != nil {
+			state.view.CompletedWork = append(state.view.CompletedWork, history.completed...)
+			state.view.HoldsByArchiveRun = history.holdsByRun
+		}
 		discoveredFolderNames := make([]string, 0, len(state.discoveredFolders))
 		for folder := range state.discoveredFolders {
 			discoveredFolderNames = append(discoveredFolderNames, folder)
@@ -390,18 +393,31 @@ func (service *Service) Projection(ctx context.Context) ([]DriveView, error) {
 	return result, nil
 }
 
-func (service *Service) completedWork(
+type driveWorkHistory struct {
+	completed  []CompletedWorkView
+	holdsByRun map[string]int
+}
+
+func (service *Service) workHistory(
 	ctx context.Context,
 	receipts []organization.ArchiveOrganizationReceipt,
 	organizationJobs map[string]job.State,
-) (map[string][]CompletedWorkView, error) {
-	result := make(map[string][]CompletedWorkView)
+) (map[string]*driveWorkHistory, error) {
+	result := make(map[string]*driveWorkHistory)
 	seenPackages := make(map[string]bool)
 	for _, receipt := range receipts {
+		history := result[receipt.WorkspaceDriveID]
+		if history == nil {
+			history = &driveWorkHistory{holdsByRun: make(map[string]int)}
+			result[receipt.WorkspaceDriveID] = history
+		}
 		for _, coordinated := range receipt.Folders {
 			decision, err := service.store.LatestDecisionForArchiveRun(ctx, receipt.ID, coordinated.Folder)
 			if err != nil {
 				return nil, err
+			}
+			if decision.Disposition == vocabulary.OrganizationHold {
+				history.holdsByRun[receipt.ID]++
 			}
 			jobState, found := organizationJobs[receipt.ID+"\x00"+coordinated.Folder]
 			if coordinated.JobID != "" && (!found || jobState.ID != coordinated.JobID) {
@@ -434,7 +450,7 @@ func (service *Service) completedWork(
 					}
 				}
 				seenPackages[output.ID] = true
-				result[receipt.WorkspaceDriveID] = append(result[receipt.WorkspaceDriveID], CompletedWorkView{
+				history.completed = append(history.completed, CompletedWorkView{
 					ArchiveRunID: receipt.ID, Folder: decision.Folder, JobID: jobState.ID,
 					Disposition: decision.Disposition, ProfileReference: pkg.profile,
 					SourceVideoCount: len(pkg.originalIDs), ArchiveStorageID: output.StorageID,
@@ -445,9 +461,9 @@ func (service *Service) completedWork(
 			}
 		}
 	}
-	for driveID := range result {
-		sort.Slice(result[driveID], func(i, j int) bool {
-			left, right := result[driveID][i], result[driveID][j]
+	for _, history := range result {
+		sort.Slice(history.completed, func(i, j int) bool {
+			left, right := history.completed[i], history.completed[j]
 			if !left.CompletedAt.Equal(right.CompletedAt) {
 				return left.CompletedAt.After(right.CompletedAt)
 			}

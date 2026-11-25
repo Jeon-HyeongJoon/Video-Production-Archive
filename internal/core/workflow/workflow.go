@@ -155,7 +155,7 @@ type Failure struct {
 }
 
 func (s *Step) RecordFailure(failure Failure) error {
-	if isTerminal(s.State) || (s.State != Running && s.State != Verifying) {
+	if s.State.Terminal() || (s.State != Running && s.State != Verifying) {
 		return ErrIllegalTransition
 	}
 	if failure.Class == FailureResource {
@@ -248,6 +248,6 @@ func (s *Step) AcceptWorkerResult(workerID string, fencingToken uint64) error {
 	return nil
 }
 
-func isTerminal(state StepState) bool {
+func (state StepState) Terminal() bool {
 	return state == Completed || state == Failed || state == Cancelled
 }

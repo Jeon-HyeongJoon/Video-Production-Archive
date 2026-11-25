@@ -4626,10 +4626,10 @@
       "design": "work-failure-acknowledgment",
       "level": "integration",
       "status": "implemented",
-      "statement": "사람 또는 아키비스트는 현재 실패 근거를 확인 처리하여 해당 작업을 확인 필요 목록에서 치울 수 있다.",
-      "given": "후속 실행이 인계하지 않은 실패 ArchiveRun 또는 독립 Job에 확인할 실패 단계와 Job 리비전이 표시된다.",
+      "statement": "사람 또는 아키비스트는 남은 일이 없는 실패 작업의 현재 근거를 확인 처리하여 해당 작업을 확인 필요 목록에서 치울 수 있다.",
+      "given": "후속 실행이 인계하지 않은 실패 ArchiveRun 또는 독립 Job에 현재 실패 단계와 Job 리비전이 표시되고, 일부 작업에는 미종결 하위 Job·후속 처리 또는 열린 HOLD가 있다.",
       "when": "사람 또는 아키비스트가 해당 근거의 토큰으로 확인을 요청하고 같은 요청을 재전송하거나 이후 실패를 조회한다.",
-      "then": "현재 실패의 확인 여부와 배우·요청·근거는 재시작 후에도 추적되며 같은 실패는 한 번만 확인된다. 과거·다른 작업의 근거는 거절되고 새 실패나 변경된 실패 Job은 다시 확인 대상이 된다. 원래 작업의 실패 결과·이력과 게시 결과는 보존된다.",
+      "then": "모든 하위 Job이 종결되고 후속 처리와 열린 HOLD가 없는 작업만 확인할 수 있다. 남은 일이 생기면 기존 확인과 토큰은 표시되지 않고, 확인 저장 직전에 관측한 하위 Job의 리비전이 달라진 요청은 거절된다. 같은 실패는 한 번만 확인되며 배우·요청·근거와 원래 실패 이력·게시 결과는 재시작 후에도 보존된다. 다른 작업·과거 실패 토큰은 새 실패를 숨기지 않는다.",
       "test_file": "internal/application/archivework/failure_review_test.go",
       "test_name": "TestFailureAcknowledgmentSurvivesRestartAndAppliesOnlyToReviewedJobs"
     },

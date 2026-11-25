@@ -402,8 +402,12 @@ func (service *Service) project(ctx context.Context) ([]View, error) {
 		summaryByJob[summary.JobID] = summary
 	}
 	driveByRun := make(map[string]archiveintakeworkspace.DriveView)
+	holdsByRun := make(map[string]int)
 	completedByRun := make(map[string][]archiveintakeworkspace.CompletedWorkView)
 	for _, drive := range drives {
+		for id, count := range drive.HoldsByArchiveRun {
+			holdsByRun[id] = count
+		}
 		if drive.ArchiveRunID != "" {
 			driveByRun[drive.ArchiveRunID] = drive
 		}
@@ -413,6 +417,7 @@ func (service *Service) project(ctx context.Context) ([]View, error) {
 	}
 	runs := make(map[string]archiverun.State)
 	failedJobs := make(map[string]reviewedFailure)
+	unfinishedRuns := make(map[string]bool)
 	acknowledged := make(map[string]bool)
 	jobsByRun := make(map[string][]ChildJob)
 	ownedJobs := make(map[string]bool)
@@ -431,7 +436,10 @@ func (service *Service) project(ctx context.Context) ([]View, error) {
 		if decodeErr != nil {
 			continue
 		}
-		if summary, exists := summaryByJob[state.ID]; exists && stateFromJob(summary) == StateFailed {
+		summary, exists := summaryByJob[state.ID]
+		settled := exists && state.Revision == summary.Revision && state.CurrentStepID == summary.CurrentStepID &&
+			summary.StepState.Terminal() && !jobHasPendingSteps(state)
+		if settled && stateFromJob(summary) == StateFailed {
 			if failure, matches := currentReviewFailure(state, summary); matches {
 				failedJobs[state.ID] = failure
 			}
@@ -445,7 +453,9 @@ func (service *Service) project(ctx context.Context) ([]View, error) {
 				continue
 			}
 		}
-		summary, exists := summaryByJob[state.ID]
+		if !settled {
+			unfinishedRuns[runID] = true
+		}
 		if !exists {
 			continue
 		}
@@ -462,8 +472,12 @@ func (service *Service) project(ctx context.Context) ([]View, error) {
 		drive, current := driveByRun[runID]
 		completed := append([]archiveintakeworkspace.CompletedWorkView(nil), completedByRun[runID]...)
 		sort.Slice(completed, func(i, j int) bool { return completed[i].CompletedAt.After(completed[j].CompletedAt) })
+		summary := summarizeRun(run, children, drive, current, completed)
+		if !current {
+			summary.HoldCount = holdsByRun[runID]
+		}
 		result = append(result, View{
-			Summary:   summarizeRun(run, children, drive, current, completed),
+			Summary:   summary,
 			FolderIDs: append([]string(nil), run.FolderIDs...), Children: children, CompletedWork: completed,
 			Failures: failuresFromChildren(children),
 		})
@@ -494,7 +508,10 @@ func (service *Service) project(ctx context.Context) ([]View, error) {
 	}
 	markReplacementRuns(result)
 	for i := range result {
-		result[i].projectFailureReview(failedJobs, acknowledged)
+		id := result[i].Summary.WorkID
+		if !unfinishedRuns[id] {
+			result[i].projectFailureReview(failedJobs, acknowledged, driveByRun[id])
+		}
 	}
 	sort.SliceStable(result, func(i, j int) bool {
 		left, right := stateRank(result[i].Summary.State), stateRank(result[j].Summary.State)

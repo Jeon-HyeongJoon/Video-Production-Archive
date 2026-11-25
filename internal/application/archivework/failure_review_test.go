@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"videoarchive/internal/adapter/sqlitearchiveorganization"
 	"videoarchive/internal/adapter/sqlitearchiveworkspace"
 	"videoarchive/internal/adapter/sqlitebase"
 	"videoarchive/internal/adapter/sqlitecommand"
@@ -23,6 +24,7 @@ import (
 	"videoarchive/internal/core/command"
 	"videoarchive/internal/core/execution"
 	"videoarchive/internal/core/job"
+	"videoarchive/internal/core/organization"
 	"videoarchive/internal/core/vocabulary"
 	"videoarchive/internal/core/workflow"
 )
@@ -185,6 +187,7 @@ func TestFailureAcknowledgmentSurvivesRestartAndAppliesOnlyToReviewedJobs(t *tes
 	// Older failed Jobs have the persisted step and revision without a
 	// separate Worker failure-evidence record.
 	standalone.Steps[0].FailureEvidence = nil
+	standalone.Steps = append(standalone.Steps, job.Step{Workflow: workflow.Step{ID: "catalog", State: workflow.Queued, Dependencies: []string{standalone.CurrentStepID}}, ExecutorKind: vocabulary.ExecutorWorker, LastEventAt: now})
 	complete := makeJob("JOB-DONE", "", workflow.Completed)
 	write(run.ID, 1, run)
 	for _, j := range []job.State{child, standalone, complete} {
@@ -286,6 +289,54 @@ func TestFailureAcknowledgmentSurvivesRestartAndAppliesOnlyToReviewedJobs(t *tes
 	if err := db.QueryRow("SELECT COUNT(*) FILTER (WHERE json_extract(payload,'$.event_type') = 'FixtureRecorded'), COUNT(*) FILTER (WHERE json_extract(payload,'$.event_type') = 'WorkFailureAcknowledged') FROM domain_events").Scan(&sourceEvents, &reviewEvents); err != nil || sourceEvents != 4 || reviewEvents != 2 {
 		t.Fatalf("events after replay: original=%d review=%d err=%v", sourceEvents, reviewEvents, err)
 	}
+	requirePending := func(reason string) {
+		t.Helper()
+		summary := view(run.ID).Summary
+		if summary.State != archivework.StateFailed || summary.FailureReviewToken != "" || summary.FailureAcknowledged {
+			t.Errorf("%s: state=%s token=%q acknowledged=%v", reason, summary.State, summary.FailureReviewToken, summary.FailureAcknowledged)
+		}
+		if err := service.AcknowledgeFailure(ctx, run.ID, token, archivist, "TOOL-CALL-1"); !errors.Is(err, archivework.ErrFailureReviewChanged) {
+			t.Errorf("%s: replay of previous acknowledgment: %v", reason, err)
+		}
+	}
+	drives[0].HoldCount = 1
+	requirePending("same run has an open HOLD")
+	drives[0].HoldCount = 0
+	drives[0].ArchiveRunState = "TRANSCRIPTION_READY"
+	requirePending("same run has a transcription follow-up")
+	drives[0].ArchiveRunState = "COMPLETED"
+	drives[0].Folders = []archiveintakeworkspace.FolderView{{Folder: "A", DecisionID: "organize-A", StepState: workflow.Queued}}
+	requirePending("folder decision with a pending organization Job")
+	drives[0].Folders = nil
+	branch := makeJob("JOB-BRANCHED", "", workflow.Failed)
+	branch.Steps = append(branch.Steps, job.Step{Workflow: workflow.Step{ID: "independent", State: workflow.Queued}, ExecutorKind: vocabulary.ExecutorWorker, LastEventAt: now})
+	write(branch.ID, branch.Revision, branch)
+	rebuild()
+	if got := view(branch.ID).Summary; got.FailureReviewToken != "" || got.FailureAcknowledged {
+		t.Fatalf("independently runnable branch was hidden by the failed current step: %+v", got)
+	}
+
+	sibling := makeJob("JOB-SIBLING", run.ID, workflow.Queued)
+	write(sibling.ID, sibling.Revision, sibling)
+	requirePending("newly queued sibling is not in the Job read model yet")
+	for _, state := range []workflow.StepState{workflow.Queued, workflow.Running, workflow.Waiting} {
+		sibling.Revision++
+		sibling.Steps[0].Workflow.State = state
+		if state == workflow.Waiting {
+			sibling.Steps[0].Workflow.WaitReason = vocabulary.WaitApproval
+			sibling.Steps[0].ErrorClass = "RETRY_PENDING"
+		}
+		write(sibling.ID, sibling.Revision, sibling)
+		rebuild()
+		requirePending(string(state))
+	}
+	sibling.Revision++
+	sibling.Steps[0].Workflow.State, sibling.Steps[0].Workflow.WaitReason, sibling.Steps[0].ErrorClass = workflow.Completed, "", ""
+	write(sibling.ID, sibling.Revision, sibling)
+	rebuild()
+	if done := view(run.ID).Summary; done.FailureReviewToken == "" || done.State != archivework.StateFailed {
+		t.Fatalf("terminal sibling prevented review of the remaining failure: %+v", done)
+	}
 	second := makeJob("JOB-A-2", run.ID, workflow.Failed)
 	write(second.ID, 1, second)
 	rebuild()
@@ -294,6 +345,26 @@ func TestFailureAcknowledgmentSurvivesRestartAndAppliesOnlyToReviewedJobs(t *tes
 		t.Fatal("newly failed child inherited a past review")
 	}
 	ack(run.ID, token, archivist, "TOOL-CALL-1", archivework.ErrFailureReviewChanged)
+	ledger.beforeCommit = func() {
+		sibling.Revision++
+		sibling.CurrentStepID = "catalog"
+		sibling.Steps = append(sibling.Steps, job.Step{Workflow: workflow.Step{ID: "catalog", State: workflow.Queued}, ExecutorKind: vocabulary.ExecutorWorker, LastEventAt: now})
+		write(sibling.ID, sibling.Revision, sibling)
+	}
+	ack(run.ID, next.Summary.FailureReviewToken, human, "sibling-changed-during-commit", archivework.ErrFailureReviewChanged)
+	if _, found, err := ledger.FindReceipt("acknowledge-work-failure:sibling-changed-during-commit"); err != nil || found {
+		t.Fatal("changed sibling received a success receipt", err)
+	}
+	rebuild()
+	requirePending("queued catalog step following a completed sibling step")
+	sibling.Revision++
+	sibling.Steps[1].Workflow.State = workflow.Cancelled
+	write(sibling.ID, sibling.Revision, sibling)
+	rebuild()
+	next = view(run.ID)
+	if next.Summary.FailureReviewToken == "" || next.Summary.FailureAcknowledged {
+		t.Fatal("fully terminal run with a cancelled sibling must be reviewable")
+	}
 	ledger.beforeCommit = func() {
 		child.Revision++
 		child.Steps[0].FailureEvidence = append(child.Steps[0].FailureEvidence, job.StepFailureEvidence{EvidenceID: "JOB-A-failure-2", FailureSequence: 2, StepID: "publish", ResultingState: workflow.Failed})
@@ -313,6 +384,56 @@ func TestFailureAcknowledgmentSurvivesRestartAndAppliesOnlyToReviewedJobs(t *tes
 	}
 	ack(run.ID, next.Summary.FailureReviewToken, human, "late", archivework.ErrFailureReviewChanged)
 	ack(run.ID, latest.Summary.FailureReviewToken, human, "fresh", nil)
+	t.Run("historical HOLD follows the original run on a shared drive", func(t *testing.T) {
+		other := run
+		other.ID, other.StartIdempotencyKey, other.CreatedAt, other.FolderIDs = "RUN-UNRELATED", "other", now.Add(time.Minute), []string{"other-folder"}
+		write(other.ID, 1, other)
+		organizationStore, err := sqlitearchiveorganization.Open(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer organizationStore.Close()
+		decision := organization.OrganizationDecision{ID: "HOLD-A", Sequence: 1, Folder: "A", Disposition: vocabulary.OrganizationHold}
+		err = organizationStore.SaveReceipt(ctx, organization.ArchiveOrganizationReceipt{
+			ID: run.ID, InputDigest: "test-input", IdempotencyKey: "classification-a", InputRevision: 1,
+			WorkspaceDriveID: run.SourceVolumeID, WorkerID: run.WorkerID, SessionID: "intake", CompletedAt: now,
+			Files: []organization.CoordinatedFile{{RelativePath: "A/video.mp4"}}, Folders: []organization.CoordinatedFolder{{Folder: "A", Decision: decision}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		intake, err := archiveintakeworkspace.New(organizationStore, ledger)
+		if err != nil {
+			t.Fatal(err)
+		}
+		jobs, err := archiveworkspace.NewQueryService(projections)
+		if err != nil {
+			t.Fatal(err)
+		}
+		works, err := archivework.New(ledger, jobs, intake)
+		if err != nil {
+			t.Fatal(err)
+		}
+		historical, err := works.Detail(ctx, run.ID)
+		if err != nil || historical.Summary.ReplacementWorkID != "" || historical.Summary.HoldCount != 1 ||
+			historical.Summary.FailureReviewToken != "" || historical.Summary.FailureAcknowledged {
+			t.Fatalf("historical run with open HOLD: %+v, %v", historical.Summary, err)
+		}
+		if err := works.AcknowledgeFailure(ctx, run.ID, latest.Summary.FailureReviewToken, human, "historical"); !errors.Is(err, archivework.ErrFailureReviewChanged) {
+			t.Fatalf("review of original run with open HOLD: %v", err)
+		}
+		if current, err := works.Detail(ctx, other.ID); err != nil || current.Summary.HoldCount != 0 {
+			t.Fatalf("unrelated newer work inherited a HOLD: %+v, %v", current.Summary, err)
+		}
+		resolved := decision
+		resolved.ID, resolved.Sequence, resolved.Disposition = "RESOLVED-A", 2, vocabulary.OrganizationExcludeFromRun
+		if err := organizationStore.AppendOverride(ctx, "resolved-hold", "resolved-input", decision.ID, resolved); err != nil {
+			t.Fatal(err)
+		}
+		if closed, err := works.Detail(ctx, run.ID); err != nil || closed.Summary.HoldCount != 0 || !closed.Summary.FailureAcknowledged {
+			t.Fatalf("terminal failure with its hold resolved: %+v, %v", closed.Summary, err)
+		}
+	})
 	replacement := run
 	replacement.ID, replacement.StartIdempotencyKey, replacement.CreatedAt = "RUN-B", "run-b", now.Add(time.Hour)
 	write(replacement.ID, 1, replacement)
