@@ -748,17 +748,13 @@ func (service *Service) ValidateToolContext(ctx context.Context, archivistHostID
 	return nil
 }
 
-func (service *Service) TurnToolPolicy(ctx context.Context, sessionID, turnID string) (archivistruntime.ArchivistTurnToolPolicy, error) {
-	turn, err := service.store.Turn(ctx, strings.TrimSpace(turnID))
+func (service *Service) ToolTurn(ctx context.Context, sessionID, turnID string) (archivistruntime.Turn, error) {
+	record, err := service.store.Turn(ctx, strings.TrimSpace(turnID))
 	if err != nil {
-		return "", err
+		return archivistruntime.Turn{}, err
 	}
-	if turn.Turn.SessionID != strings.TrimSpace(sessionID) {
-		return "", ErrInvalidRequest
+	if record.Turn.SessionID != strings.TrimSpace(sessionID) || !record.Turn.ToolPolicy.Effective().Valid() {
+		return archivistruntime.Turn{}, ErrInvalidRequest
 	}
-	policy := turn.Turn.ToolPolicy.Effective()
-	if !policy.Valid() {
-		return "", ErrInvalidRequest
-	}
-	return policy, nil
+	return record.Turn, nil
 }

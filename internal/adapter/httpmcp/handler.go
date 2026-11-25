@@ -37,6 +37,7 @@ const (
 	ToolWorkReferenceGet          = "archive.work.reference.get.v1"
 	ToolWorkDiagnosticsGet        = "archive.work.diagnostics.get.v1"
 	ToolWorkFailureEvidenceGet    = "archive.work.failure_evidence.get.v1"
+	ToolWorkFailureAcknowledge    = "archive.work.failure.acknowledge.v1"
 	ToolWorkRecoveryApply         = "archive.work.recovery.apply.v1"
 	ToolSystemStatusGet           = "archive.system.status.get.v1"
 	ToolAssetsSearch              = "archive.assets.search.v1"
@@ -55,7 +56,7 @@ const (
 
 type ArchivistRuntime interface {
 	Authenticate(string, string) error
-	TurnToolPolicy(context.Context, string, string) (archivistruntime.ArchivistTurnToolPolicy, error)
+	ToolTurn(context.Context, string, string) (archivistruntime.Turn, error)
 	ValidateToolContext(context.Context, string, string, string, uint64) error
 	RecordToolCall(context.Context, string, string, archivistcontrol.ToolCallProjection) error
 	RecordActionCard(context.Context, string, archivistcontrol.ActionCardProjection) (archivistcontrol.ActionCardProjection, error)
@@ -108,6 +109,10 @@ type ArchiveRunStarter interface {
 
 type ArchiveTranscriptionStarter interface {
 	Start(context.Context, archivetranscription.StartRequest) (archivetranscription.Result, error)
+}
+
+type failureAcknowledger interface {
+	AcknowledgeFailure(context.Context, string, string, command.Actor, string) error
 }
 
 type WorkReader interface {
@@ -203,6 +208,9 @@ func (handler *Handler) tools(writer http.ResponseWriter, _ *http.Request) {
 	if handler.workDiagnostics != nil {
 		result = append(result, map[string]string{"name": ToolWorkDiagnosticsGet, "action_class": string(vocabulary.ActionRead)})
 	}
+	if _, ok := handler.work.(failureAcknowledger); ok && handler.systemStatus != nil {
+		result = append(result, map[string]string{"name": ToolWorkFailureAcknowledge, "action_class": string(vocabulary.ActionProcess)})
+	}
 	if handler.workFailureEvidence != nil {
 		result = append(result, map[string]string{"name": ToolWorkFailureEvidenceGet, "action_class": string(vocabulary.ActionRead)})
 	}
@@ -251,14 +259,15 @@ func (handler *Handler) call(writer http.ResponseWriter, request *http.Request) 
 		writeError(writer, http.StatusConflict, "MCP_TURN_CONTEXT_INVALID")
 		return
 	}
-	policy, err := handler.archivists.TurnToolPolicy(request.Context(), payload.SessionID, payload.TurnID)
+	turn, err := handler.archivists.ToolTurn(request.Context(), payload.SessionID, payload.TurnID)
+	policy := turn.ToolPolicy.Effective()
 	if err != nil || !policy.Valid() {
 		writeError(writer, http.StatusConflict, "MCP_TURN_CONTEXT_INVALID")
 		return
 	}
 	if payload.Tool != ToolJobsGet && payload.Tool != ToolWorkReferenceGet && payload.Tool != ToolAssetsSearch && payload.Tool != ToolJobsCreate &&
 		payload.Tool != ToolWorkOutputsList && payload.Tool != ToolWorkDiagnosticsGet &&
-		payload.Tool != ToolWorkFailureEvidenceGet &&
+		payload.Tool != ToolWorkFailureEvidenceGet && payload.Tool != ToolWorkFailureAcknowledge &&
 		payload.Tool != ToolSystemStatusGet &&
 		payload.Tool != ToolWorkRecoveryApply &&
 		payload.Tool != ToolIntakeCandidatesSearch && payload.Tool != ToolIntakeSourceSelect && payload.Tool != ToolIntakeSelectionPin &&
@@ -297,6 +306,8 @@ func (handler *Handler) call(writer http.ResponseWriter, request *http.Request) 
 		handler.getWorkFailureEvidence(writer, request, payload)
 	case ToolSystemStatusGet:
 		handler.getSystemStatus(writer, request, payload)
+	case ToolWorkFailureAcknowledge:
+		handler.acknowledgeWorkFailure(writer, request, payload, turn)
 	case ToolWorkRecoveryApply:
 		handler.applyWorkRecovery(writer, request, hostID, payload)
 	case ToolAssetsSearch:
@@ -391,18 +402,37 @@ func (handler *Handler) getWorkReference(writer http.ResponseWriter, request *ht
 	}{Bound: true, WorkReference: reference}})
 }
 
+func (handler *Handler) diagnosticReference(writer http.ResponseWriter, request *http.Request, call callRequest) (archivistruntime.WorkReference, bool) {
+	ref, err := handler.archivists.TurnWorkReference(request.Context(), call.SessionID, call.TurnID)
+	if err == nil {
+		return ref, true
+	}
+	if !errors.Is(err, archivistcontrol.ErrWorkReferenceNotBound) {
+		handler.failTool(writer, request, call, http.StatusInternalServerError, "MCP_WORK_REFERENCE_LOOKUP_FAILED", "")
+	} else if handler.systemStatus == nil {
+		handler.failTool(writer, request, call, http.StatusConflict, "MCP_WORK_REFERENCE_REQUIRED", "")
+	} else if err := handler.recordCall(context.WithoutCancel(request.Context()), call, "", "FAILED", "MCP_WORK_REFERENCE_REQUIRED"); err != nil {
+		writeError(writer, http.StatusInternalServerError, "MCP_TOOL_CALL_RECORD_FAILED")
+	} else {
+		writeJSON(writer, http.StatusConflict, map[string]any{"error": map[string]any{
+			"code":      "MCP_WORK_REFERENCE_REQUIRED",
+			"next_read": map[string]any{"tool": ToolSystemStatusGet, "input": map[string]string{"view": "failed_work"}},
+		}})
+	}
+	return archivistruntime.WorkReference{}, false
+}
+
 func (handler *Handler) getWorkDiagnostics(writer http.ResponseWriter, request *http.Request, call callRequest) {
 	if handler.workDiagnostics == nil {
 		handler.failTool(writer, request, call, http.StatusNotFound, "MCP_CAPABILITY_NOT_FOUND", "")
 		return
 	}
-	if !validEmptyInput(call.Input) {
+	if len(call.Input) != 0 && !decodeToolInput(call.Input, &struct{}{}) {
 		handler.failTool(writer, request, call, http.StatusBadRequest, "MCP_INPUT_INVALID", "")
 		return
 	}
-	reference, err := handler.archivists.TurnWorkReference(request.Context(), call.SessionID, call.TurnID)
-	if err != nil {
-		handler.failTool(writer, request, call, http.StatusConflict, "MCP_WORK_REFERENCE_REQUIRED", "")
+	reference, ok := handler.diagnosticReference(writer, request, call)
+	if !ok {
 		return
 	}
 	diagnostic, err := handler.workDiagnostics.Diagnose(request.Context(), reference)
@@ -426,9 +456,8 @@ func (handler *Handler) getWorkFailureEvidence(writer http.ResponseWriter, reque
 		handler.failTool(writer, request, call, http.StatusBadRequest, "MCP_INPUT_INVALID", "")
 		return
 	}
-	reference, err := handler.archivists.TurnWorkReference(request.Context(), call.SessionID, call.TurnID)
-	if err != nil {
-		handler.failTool(writer, request, call, http.StatusConflict, "MCP_WORK_REFERENCE_REQUIRED", "")
+	reference, ok := handler.diagnosticReference(writer, request, call)
+	if !ok {
 		return
 	}
 	detail, err := handler.workFailureEvidence.FailureEvidence(request.Context(), reference, strings.TrimSpace(input.EvidenceID))
@@ -445,7 +474,10 @@ func (handler *Handler) getSystemStatus(writer http.ResponseWriter, request *htt
 		handler.failTool(writer, request, call, http.StatusNotFound, "MCP_CAPABILITY_NOT_FOUND", "")
 		return
 	}
-	if !validEmptyInput(call.Input) {
+	var input struct {
+		View string `json:"view"`
+	}
+	if len(call.Input) != 0 && (!decodeToolInput(call.Input, &input) || (input.View != "" && input.View != "failed_work")) {
 		handler.failTool(writer, request, call, http.StatusBadRequest, "MCP_INPUT_INVALID", "")
 		return
 	}
@@ -455,6 +487,10 @@ func (handler *Handler) getSystemStatus(writer http.ResponseWriter, request *htt
 		return
 	}
 	_ = handler.recordCall(request.Context(), call, "", "COMPLETED", "")
+	if input.View == "failed_work" {
+		writeJSON(writer, http.StatusOK, map[string]any{"data": failedWorkOverview(snapshot)})
+		return
+	}
 	writeJSON(writer, http.StatusOK, map[string]any{"data": snapshot})
 }
 

@@ -423,6 +423,7 @@ func TestMCPReadsArchiveWideStatusWithoutSelectionAndKeepsEvidenceSanitized(t *t
 	if unavailable.Code != http.StatusOK || !strings.Contains(unavailable.Body.String(), `"completion_delivery":null`) || strings.Contains(unavailable.Body.String(), delivery.err.Error()) {
 		t.Fatalf("missing delivery observation: %s", unavailable.Body.String())
 	}
+	t.Run("unbound Codex failure overview", func(t *testing.T) { checkUnboundFailureOverview(t, handler, now) })
 
 }
 
@@ -725,6 +726,7 @@ type fixtureArchivistRuntime struct {
 	work            *archivistruntime.WorkReference
 	selectionTarget *archivistruntime.DriveSelection
 	recordedCalls   *[]archivistcontrol.ToolCallProjection
+	submittedBy     vocabulary.ActorType
 	policy          archivistruntime.ArchivistTurnToolPolicy
 }
 
@@ -738,8 +740,8 @@ func (fixtureArchivistRuntime) ValidateToolContext(context.Context, string, stri
 	return nil
 }
 
-func (fixture fixtureArchivistRuntime) TurnToolPolicy(context.Context, string, string) (archivistruntime.ArchivistTurnToolPolicy, error) {
-	return fixture.policy.Effective(), nil
+func (fixture fixtureArchivistRuntime) ToolTurn(context.Context, string, string) (archivistruntime.Turn, error) {
+	return archivistruntime.Turn{ToolPolicy: fixture.policy.Effective(), SubmittedBy: fixture.submittedBy}, nil
 }
 
 func (fixture fixtureArchivistRuntime) RecordToolCall(_ context.Context, _, _ string, call archivistcontrol.ToolCallProjection) error {
