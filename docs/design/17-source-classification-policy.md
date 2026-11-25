@@ -80,6 +80,8 @@ v4 행사 manifest와 채널 메타데이터, 구형 원장 및 v2·v3 패키지
 
 `archive.run.status.v1`은 한 행사 내 채널별 분류·렌더·QC·보관·STT 상태를 제공한다. 진행은 실제 처리량·단위·관측 시각으로, 실패는 시도별 원인 코드·진단 기록으로, 완료는 출력 상대경로·검증 기록·manifest digest로 뒷받침한다. 게시된 영상과 자막의 품질 상태는 독립적으로 유지한다. 자막 원출력의 잘못된 UTF-8과 영상 끝을 넘는 타임코드를 정규화했다면 건수·위치·원출력 참조와 검토 상태를 남긴다. 기본 조회에는 자막 원문과 대형 예외 payload를 내보내지 않는다. 누락·중단·STT 미실행을 성공으로 환산하지 않는다. 하나의 채널이 막혀도 완료된 형제 채널의 상태와 원래 판단을 유지한다. `ORG-026`
 
+작업 상세에서 Archivist에게 합본과 녹화본의 개별 게시 여부를 물으면 Turn의 ArchiveRun 작업 참조로 완료 기록을 읽는다. 참고할 단위는 각 패키지의 판정·규격·원본 수와 게시 영상 경로다. [작업 참조로 게시 영상 조회](11-archivist-host.md#7-도구-호출-경계) `MCP-021`
+
 Windows 격리 시험에서는 원본 읽기 전용 capability로 입력을 해석하고 C 볼륨의 고정된 시험 목적지만 갱신한다. 별도 evidence 디렉터리에 탐색 revision, 폴더별 결정·대응 원본, 단계 전환·진행량, 오류와 재시도, 검증된 산출물 목록·해시를 남긴다. Archivist가 시험 중과 완료 뒤 동일한 읽기 전용 명령으로 확인할 수 있다. `read-classification-test-status.ps1`의 `-ListRuns`는 시도별 목록을, `-RunId`는 이전 시도를, `-SourceFolder`는 해당 revision의 정확한 상대 폴더 하나를 조회한다. 테스트 목적지를 초기화하기 전 이전 receipt와 파일별 checksum을 대조한다. 검증 원장은 목적지 밖에 보존해 초기화 뒤에도 실패·중단·완료 시도를 조회한다. 1단계 영상 게시가 끝나도 STT가 진행 중이면 그 단계를 함께 표시한다. Windows의 native terminal에서는 아래 명령을 사용한다. 이 시험 상태는 운영 ArchiveRun과 별도의 원장이다. [시험 상태 조회 도구](../../deploy/windows/read-classification-test-status.ps1)
 
 ```powershell

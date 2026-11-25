@@ -33,6 +33,7 @@ import (
 
 const (
 	ToolJobsGet                   = "archive.jobs.get.v1"
+	ToolWorkOutputsList           = "archive.work.outputs.list.v1"
 	ToolWorkReferenceGet          = "archive.work.reference.get.v1"
 	ToolWorkDiagnosticsGet        = "archive.work.diagnostics.get.v1"
 	ToolWorkFailureEvidenceGet    = "archive.work.failure_evidence.get.v1"
@@ -196,6 +197,9 @@ func (handler *Handler) tools(writer http.ResponseWriter, _ *http.Request) {
 		{"name": ToolAssetsSearch, "action_class": string(vocabulary.ActionRead)},
 		{"name": ToolJobsCreate, "action_class": string(vocabulary.ActionProcess)},
 	}
+	if handler.work != nil {
+		result = append(result, map[string]string{"name": ToolWorkOutputsList, "action_class": string(vocabulary.ActionRead)})
+	}
 	if handler.workDiagnostics != nil {
 		result = append(result, map[string]string{"name": ToolWorkDiagnosticsGet, "action_class": string(vocabulary.ActionRead)})
 	}
@@ -253,7 +257,7 @@ func (handler *Handler) call(writer http.ResponseWriter, request *http.Request) 
 		return
 	}
 	if payload.Tool != ToolJobsGet && payload.Tool != ToolWorkReferenceGet && payload.Tool != ToolAssetsSearch && payload.Tool != ToolJobsCreate &&
-		payload.Tool != ToolWorkDiagnosticsGet &&
+		payload.Tool != ToolWorkOutputsList && payload.Tool != ToolWorkDiagnosticsGet &&
 		payload.Tool != ToolWorkFailureEvidenceGet &&
 		payload.Tool != ToolSystemStatusGet &&
 		payload.Tool != ToolWorkRecoveryApply &&
@@ -285,6 +289,8 @@ func (handler *Handler) call(writer http.ResponseWriter, request *http.Request) 
 		handler.getJob(writer, request, payload)
 	case ToolWorkReferenceGet:
 		handler.getWorkReference(writer, request, payload)
+	case ToolWorkOutputsList:
+		handler.listWorkOutputs(writer, request, payload)
 	case ToolWorkDiagnosticsGet:
 		handler.getWorkDiagnostics(writer, request, payload)
 	case ToolWorkFailureEvidenceGet:
@@ -340,7 +346,7 @@ func remediationToolAllowed(tool string) bool {
 
 func diagnosticToolAllowed(tool string) bool {
 	switch tool {
-	case ToolJobsGet, ToolWorkReferenceGet, ToolWorkDiagnosticsGet, ToolWorkFailureEvidenceGet, ToolSystemStatusGet, ToolArchiveRunStatus:
+	case ToolJobsGet, ToolWorkReferenceGet, ToolWorkOutputsList, ToolWorkDiagnosticsGet, ToolWorkFailureEvidenceGet, ToolSystemStatusGet, ToolArchiveRunStatus:
 		return true
 	default:
 		return false
@@ -349,7 +355,7 @@ func diagnosticToolAllowed(tool string) bool {
 
 func advisoryToolAllowed(tool string) bool {
 	switch tool {
-	case ToolJobsGet, ToolWorkReferenceGet, ToolWorkDiagnosticsGet, ToolWorkFailureEvidenceGet, ToolSystemStatusGet, ToolAssetsSearch,
+	case ToolJobsGet, ToolWorkReferenceGet, ToolWorkOutputsList, ToolWorkDiagnosticsGet, ToolWorkFailureEvidenceGet, ToolSystemStatusGet, ToolAssetsSearch,
 		ToolIntakeCandidatesSearch, ToolIntakeSourceSelect, ToolIntakeSelectionPin,
 		ToolDriveSelectionGet, ToolArchiveRunStatus, ToolOrganizationHoldsList,
 		ToolOrganizationHoldGet, ToolArchiveRunStart:

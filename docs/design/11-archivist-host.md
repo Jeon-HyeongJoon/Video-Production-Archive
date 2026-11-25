@@ -178,6 +178,8 @@ ArchivistToolCall receipt가 이미 있으면 최초 결과를 반환한다. tim
 
 드라이브 선택 없이 ArchiveRun 작업 참조만 고정한 Turn에서도 진단은 작업 상세와 같은 `work_state`와 `result_count`를 반환한다. `ARCHIVE_RUN_OUTCOME` 증적은 실행과 결과를 연결한다. 입력 순번·출력 위치와 실패 상세를 함께 인용할 때는 Job·Step·fencing token을 맞춘다. `MCP-018`
 
+개별 영상의 게시 여부를 물으면 `archive.work.outputs.list.v1`으로 현재 Turn에 고정된 ARCHIVE_RUN의 완료 패키지를 조회한다. 각 행에는 패키지 ID, 판정, 규격, 원본 수와 기록된 영상 상대경로가 있다. 결과가 여러 페이지이면 응답의 마지막 패키지 ID로 이어 읽는다. 실행 귀속은 작업 상세의 완료 기록으로 확인하고, 일부 필드가 없는 과거 패키지는 확인된 필드만 보고한다. 드라이브가 선택된 상태의 단계·진행 조회는 기존 `archive.run.status.v1`을 사용한다. `MCP-021`
+
 재개 리스의 유효성은 매 호출 확인한다. 새 토큰에서 같은 Session·Turn·Tool Call의 최초 명령과 업무 입력이 일치하면 원래 영수증을 반환한다. 재제안에는 저장된 카드의 현재 결정이 포함된다. 명시한 사람이 실행한 보관 시작은 Command 행위자에 그 사람을, 선택 출처에는 Turn에 고정한 선택 행위자를 기록한다. Windows 재시작 인수는 ADVISORY 제안과 실행 전후의 실제 영수증을 조회한다. `MCP-019`, `LRH-011`
 
 유효한 Turn의 업무 도구가 요청을 거절하면 저장하는 Tool Call에 FAILED와 응답의 오류 코드를 기록한다. 고정 작업의 실패 상세에서 다른 증적 ID를 요청하면 그 대상의 내용을 공개하지 않는다. 종료된 Turn에서 시작만 남아 있는 과거 호출은 두 영속 기록을 함께 읽어 `UNOBSERVED`(결과 기록 없음)으로 표시한다. 활성 Turn에서 결과를 기다리는 호출은 RUNNING이다. `MCP-020`
