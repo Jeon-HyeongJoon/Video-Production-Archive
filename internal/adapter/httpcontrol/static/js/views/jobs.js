@@ -56,6 +56,7 @@ export function NewWorkScreen() {
 
 function Lane({ lane, id, title, empty, compact }) {
   const items = laneItems(lane);
+  if (lane === "done" && items.some((work) => work.state !== "COMPLETED")) title = "작업 이력";
   const foldable = lane === "attention" || lane === "done";
   const open = foldable ? ui.lanes.value[lane] : true;
   const toggle = () => { ui.lanes.value = { ...ui.lanes.peek(), [lane]: !open }; };

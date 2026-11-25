@@ -6,7 +6,7 @@
 import { html, useState } from "../lib.js";
 import { label, stageSignal, stateSignal, finishedSteps, formatCount, formatPercent, shortTime, clockTime, dateOnly, mediaDuration, itemProgressText, mutation, newID } from "../core.js";
 import {
-  ui, stale, refresh, jobOf, jobDetail, jobMedia, jobLane, linkedFolder, completion, folderProblem, isRunning, openNewWork, driveName,
+  ui, stale, refresh, jobOf, jobDetail, jobMedia, jobLane, workOf, workText, linkedFolder, completion, folderProblem, isRunning, openNewWork, driveName,
 } from "../store.js";
 import { route, go } from "../router.js";
 import { StatusIcon, Chevron, Swap, Meter, Fold, Crumbs, Fact, Empty, Skeleton, useLinger } from "../ui.js";
@@ -16,6 +16,8 @@ const LANE = { fault: ["실패", "fault"], decide: ["직접 확인 필요", "dec
 
 export function laneText(job) {
   const lane = jobLane(job) || "done";
+  const work = workOf(job.job_id);
+  if (lane === "fault" && work?.state === "FAILED") return workText(work);
   if (lane === "decide") return job.wait_reason ? `${label("wait", job.wait_reason)} 필요` : "직접 확인 필요";
   return LANE[lane]?.[0] || label("step", job.step_state);
 }

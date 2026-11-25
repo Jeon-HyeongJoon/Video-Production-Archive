@@ -376,6 +376,13 @@ export function driveProblems(current) {
     .sort(([, left], [, right]) => (SIGNAL_RANK[right.signal] || 0) - (SIGNAL_RANK[left.signal] || 0));
 }
 
+// Detail screens retain the failed stages. Only the current run's management
+// alerts and open issue counts consume its persisted acknowledgement.
+function openDriveProblems(current) {
+  const problems = driveProblems(current);
+  return failureAcknowledged(workOf(current.archive_run_id)) ? problems.filter(([, problem]) => problem.kind !== "fault") : problems;
+}
+
 // folderState is the one word a folder row shows when nothing needs a person.
 export function folderState(folder) {
   if (folder.disposition === "EXCLUDE_FROM_RUN") return { word: "이번 작업에서 제외", signal: "done" };
@@ -412,25 +419,20 @@ function pendingCards() {
   return allSessions.value.flatMap((session) => (session.action_cards || []).filter((card) => card.state === "PENDING").map((card) => ({ card, session })));
 }
 
-// Jobs that belong to no ArchiveRun, such as Template Jobs, stay their own unit.
-export const standaloneJobs = computed(() => {
-  const standalone = new Set(allWork.value.filter((item) => item.kind === "JOB").map((item) => item.work_id));
-  return allJobs.value.filter((job) => jobLane(job) && standalone.has(job.job_id));
-});
-
 // problemItems lists every failure and human wait once, keyed so a newly
 // appearing one can be told apart from those already on screen.
 export const problemItems = computed(() => {
   const items = [];
+  const runsWithFolderFailures = new Set();
   const cards = pendingCards();
   for (const current of allDrives.value) {
     const base = { driveID: current.workspace_drive_id, workerID: current.worker_id };
     if (current.connection_state === "DISCONNECTED") {
       items.push({ ...base, key: `drive-disconnected:${current.workspace_drive_id}`, kind: "drive", signal: "fault", title: "드라이브 연결 해제됨" });
     }
-    for (const folder of current.folders || []) {
-      const problem = folderProblem(folder);
-      if (problem) items.push({ ...base, key: `${problem.kind}:${current.workspace_drive_id}:${folder.folder}`, kind: problem.kind, signal: problem.signal, title: problem.title, folder: folder.folder, target: problem.target || "" });
+    for (const [folder, problem] of openDriveProblems(current)) {
+      if (problem.kind === "fault") runsWithFolderFailures.add(current.archive_run_id);
+      items.push({ ...base, key: `${problem.kind}:${current.workspace_drive_id}:${folder.folder}`, kind: problem.kind, signal: problem.signal, title: problem.title, folder: folder.folder, target: problem.target || "" });
     }
   }
   for (const worker of store.workers.value) {
@@ -439,20 +441,20 @@ export const problemItems = computed(() => {
   for (const host of store.hosts.value) {
     if (stateSignal(host.state) === "fault") items.push({ key: `host:${host.archivist_host_id}`, kind: "host", signal: "fault", title: "에이전트 실행 PC 연결 끊김", hostID: host.archivist_host_id });
   }
-  for (const job of standaloneJobs.value) {
-    const lane = jobLane(job);
+  for (const work of allWork.value) {
+    if (work.kind !== "JOB") continue;
+    const job = jobOf(work.work_id);
+    const lane = work.state === "FAILED" ? workLane(work) : jobLane(job);
     if (lane !== "fault" && lane !== "decide") continue;
     const title = lane === "fault" ? "작업 실패" : job.wait_reason ? `작업 ${label("wait", job.wait_reason)} 대기` : "작업 사람 대기";
-    items.push({ key: `job:${job.job_id}`, kind: "job", signal: lane, title, jobID: job.job_id, workerID: job.worker_id || "" });
+    items.push({ key: `job:${work.work_id}`, kind: "job", signal: lane, title, jobID: work.work_id, workerID: job?.worker_id || work.worker_id || "" });
   }
   for (const { card, session } of cards) {
     items.push({ key: `card:${card.action_card_id}`, kind: "card", signal: "decide", title: "에이전트 요청 확인 필요", cardID: card.action_card_id, sessionID: session.session_id, label: label("card", card.command_type) });
   }
-  // A past ArchiveRun is no longer present in its drive's current-scope
-  // projection. Keep an unresolved failed work visible in the global bell;
-  // a run with a persisted replacement link has already been handed over.
+  // A run without an individual folder alert still has its own failure.
   for (const work of allWork.value) {
-    if (work.kind !== "ARCHIVE_RUN" || workLane(work) !== "fault" || workDrive(work)) continue;
+    if (work.kind !== "ARCHIVE_RUN" || workLane(work) !== "fault" || runsWithFolderFailures.has(work.work_id)) continue;
     items.push({ key: `work:${work.work_id}`, kind: "work", signal: "fault", title: "영상 정리·보관 실패", workID: work.work_id, driveID: work.source_volume_id || "" });
   }
   return items.sort((left, right) => SIGNAL_RANK[right.signal] - SIGNAL_RANK[left.signal]);
@@ -547,8 +549,12 @@ export function jobLane(job) {
   return "queue";
 }
 
+function failureAcknowledged(work) {
+  return work?.state === "FAILED" && work.failure_acknowledged === true;
+}
+
 export function workLane(work) {
-  if (work?.replacement_work_id) return "done";
+  if (work?.replacement_work_id || failureAcknowledged(work)) return "done";
   return { FAILED: "fault", ATTENTION: "decide", ACTIVE: "work", QUEUED: "queue", COMPLETED: "done", CANCELLED: "done" }[work?.state] || "queue";
 }
 
@@ -581,12 +587,14 @@ const LANE_KIND = { fault: "fault", decide: "decide", work: "work", resource: "w
 
 // workText is a work's state in words: an archive work names its phase.
 export function workText(work) {
+  if (failureAcknowledged(work)) return "실패 확인됨";
   if (work.replacement_work_id) return "새 작업으로 넘김";
   if (work.kind === "JOB" || ["QUEUED", "FAILED", "ATTENTION", "CANCELLED"].includes(work.state)) return WORK_TEXT[work.state] || work.state;
   return PHASE_LABEL[workPhase(work)] || WORK_TEXT[work.state];
 }
 
 export function workKind(work) {
+  if (failureAcknowledged(work)) return "fault";
   if (work.replacement_work_id) return "done";
   if (work.state === "CANCELLED") return "idle";
   if (work.kind === "ARCHIVE_RUN" && !["QUEUED", "FAILED", "ATTENTION"].includes(work.state)) return PHASE_ICON[workPhase(work)] || "idle";
@@ -597,7 +605,7 @@ export function workKind(work) {
 export function workIssues(work) {
   const current = workDrive(work);
   if (!current) return { fault: 0, decide: 0 };
-  const problems = driveProblems(current);
+  const problems = openDriveProblems(current);
   const fault = problems.filter(([, problem]) => problem.signal === "fault").length;
   return { fault, decide: problems.length - fault };
 }
@@ -659,7 +667,7 @@ function loader(cache, path, versionOf) {
 
 export const workDetail = loader(workDetails, (id) => `/api/v1/work/${encodeURIComponent(id)}`, (id) => {
   const work = workOf(id);
-  return work ? `${work.last_event_at}@${work.child_job_count}@${work.result_count}@${work.state}` : id;
+  return work ? `${work.last_event_at}@${work.child_job_count}@${work.result_count}@${work.state}@${failureAcknowledged(work)}` : id;
 });
 
 export const jobDetail = loader(jobDetails, (id) => `/api/v1/jobs/${encodeURIComponent(id)}`, (id) => {
