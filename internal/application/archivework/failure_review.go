@@ -135,7 +135,7 @@ func (view *View) projectFailureReview(jobs map[string]reviewedFailure, acknowle
 }
 
 func driveHasPendingReviewWork(drive archiveintakeworkspace.DriveView) bool {
-	if drive.StageTwoRemaining > 0 || drive.ArchiveRunState == "TRANSCRIPTION_READY" || driveNeedsReview(drive) {
+	if drive.StageTwoRemaining > 0 || drive.ArchiveRunState == "TRANSCRIPTION_READY" {
 		return true
 	}
 	for _, folder := range drive.Folders {

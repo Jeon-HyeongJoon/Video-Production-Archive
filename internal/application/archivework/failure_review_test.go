@@ -25,6 +25,7 @@ import (
 	"videoarchive/internal/core/execution"
 	"videoarchive/internal/core/job"
 	"videoarchive/internal/core/organization"
+	"videoarchive/internal/core/transcription"
 	"videoarchive/internal/core/vocabulary"
 	"videoarchive/internal/core/workflow"
 )
@@ -384,7 +385,7 @@ func TestFailureAcknowledgmentSurvivesRestartAndAppliesOnlyToReviewedJobs(t *tes
 	}
 	ack(run.ID, next.Summary.FailureReviewToken, human, "late", archivework.ErrFailureReviewChanged)
 	ack(run.ID, latest.Summary.FailureReviewToken, human, "fresh", nil)
-	t.Run("historical HOLD follows the original run on a shared drive", func(t *testing.T) {
+	t.Run("folder holds and transcript quality on a shared drive", func(t *testing.T) {
 		other := run
 		other.ID, other.StartIdempotencyKey, other.CreatedAt, other.FolderIDs = "RUN-UNRELATED", "other", now.Add(time.Minute), []string{"other-folder"}
 		write(other.ID, 1, other)
@@ -432,6 +433,57 @@ func TestFailureAcknowledgmentSurvivesRestartAndAppliesOnlyToReviewedJobs(t *tes
 		}
 		if closed, err := works.Detail(ctx, run.ID); err != nil || closed.Summary.HoldCount != 0 || !closed.Summary.FailureAcknowledged {
 			t.Fatalf("terminal failure with its hold resolved: %+v, %v", closed.Summary, err)
+		}
+
+		// A transcript can be published with an advisory and its later package
+		// revision can fail. Both records must remain independently available.
+		folder := other.FolderIDs[0]
+		stt := makeJob("STT-QUALITY", other.ID, workflow.Failed)
+		stt.TemplateName = "archive-transcription"
+		stt.Steps[0].ExecutionSpec.Parameters.MediaFolder = folder
+		assessment := &transcription.QualityAssessment{
+			PolicyReference: transcription.QualityPolicyReference, State: transcription.QualityReviewRecommended,
+			Reasons:        []transcription.QualityReason{transcription.QualityReasonSegmentTooLong},
+			DurationMillis: 3516100, SegmentCount: 1010, TextCharacterCount: 14054,
+		}
+		transcript := job.Step{
+			Workflow: workflow.Step{ID: "transcript", State: workflow.Completed}, ExecutorKind: vocabulary.ExecutorWorker, LastEventAt: now,
+			ExecutionSpec: &execution.StepExecutionSpec{Outputs: []execution.OutputTarget{{ID: "TEXT-1", OriginalAssetID: "ASSET-1"}}},
+			OutputRecord:  &execution.StepOutputRecord{Outputs: []execution.StepOutput{{ID: "TEXT-1", Kind: execution.OutputTranscript, TranscriptQuality: assessment}}},
+		}
+		stt.Steps = append(stt.Steps, transcript)
+		write(stt.ID, stt.Revision, stt)
+		rebuild()
+		err = organizationStore.SaveReceipt(ctx, organization.ArchiveOrganizationReceipt{
+			ID: other.ID, InputDigest: "quality-input", IdempotencyKey: "classify-quality", InputRevision: 1,
+			WorkspaceDriveID: other.SourceVolumeID, WorkerID: other.WorkerID, SessionID: "intake-quality", CompletedAt: other.CreatedAt,
+			Files: []organization.CoordinatedFile{{RelativePath: folder + "/video.mp4"}},
+			Folders: []organization.CoordinatedFolder{{Folder: folder, Decision: organization.OrganizationDecision{
+				ID: "DECISION-QUALITY", Sequence: 1, Folder: folder, Disposition: vocabulary.OrganizationAsIs,
+			}}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		failed, err := works.Detail(ctx, other.ID)
+		if err != nil || failed.Summary.State != archivework.StateFailed || failed.Summary.FailureReviewToken == "" {
+			t.Fatalf("quality advisory blocked an otherwise terminal failure: %+v, %v", failed.Summary, err)
+		}
+		if err := works.AcknowledgeFailure(ctx, other.ID, failed.Summary.FailureReviewToken, archivist, "review-publish-failure"); err != nil {
+			t.Fatal(err)
+		}
+		confirmed, err := works.Detail(ctx, other.ID)
+		if err != nil || !confirmed.Summary.FailureAcknowledged || !reflect.DeepEqual(confirmed.Failures, failed.Failures) {
+			t.Fatal("failure acknowledgment was lost", err)
+		}
+		projected, err := intake.Projection(ctx)
+		if err != nil || len(projected) != 1 || len(projected[0].Folders) != 1 || projected[0].StageOneRemaining != 0 || projected[0].StageTwoRemaining != 0 || projected[0].HoldCount != 0 {
+			t.Fatal("unexpected drive work after acknowledgment", err)
+		}
+		want := archiveintakeworkspace.TranscriptQualityView{TranscriptID: "TEXT-1", OriginalAssetID: "ASSET-1", State: assessment.State,
+			Reasons: assessment.Reasons, DurationMillis: assessment.DurationMillis, SegmentCount: assessment.SegmentCount, TextCharacterCount: assessment.TextCharacterCount}
+		if !reflect.DeepEqual(projected[0].Folders[0].TranscriptQualities, []archiveintakeworkspace.TranscriptQualityView{want}) {
+			t.Fatalf("acknowledging the failure changed the stored transcript advisory: %+v", projected[0].Folders[0].TranscriptQualities)
 		}
 	})
 	replacement := run
