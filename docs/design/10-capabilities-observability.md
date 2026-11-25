@@ -143,6 +143,8 @@ artifacts/      manifest, checksum, 보고서 같은 작은 검증 산출물
 
 `make test-operational`은 임시 저장소와 SQLite를 사용해 원본 검사·역할 분류·HOLD·노이즈 후보의 근거와 담당자 선택·렌더 명세·마커·QC·음성 추출·전사 게시와 실패 근거·자막·목적지 대조·Archivist 조회와 복구의 대표 요구사항을 캐시 없이 실행한다. 목록은 [검증 도구](../../cmd/testevidence/operational.go)의 요구사항 ID로 관리하고 테스트 패키지와 함수는 카탈로그에서 읽는다. CI는 전체 실행의 같은 JSONL에서 누락·건너뜀·실패를 확인한다. 실환경 미디어 처리의 인수 근거는 Windows에서 `APP-005`와 `APP-007`로 별도 수집한다. `TST-002`
 
+전사 카탈로그 게시 중의 작업 상태와 게시 완료 시각은 `DSH-006`, `DSH-027`, `DSH-028`로 검증한다. Archivist가 고정된 실행의 합본과 녹화본을 각각의 패키지 ID와 영상 상대경로로 확인할 수 있는지는 `MCP-021`로 검증한다. 네 테스트 모두 이 경량 회귀 목록에 포함한다.
+
 운영 Windows 장치·GPU·FFmpeg acceptance는 현재 CI 성공과 분리한다. 운영기기가 SSH로 제공되면 별도 승인된 acceptance job이 장비 식별자와 결과를 같은 증적 형식으로 남긴다.
 
 기능 팀장의 시험 입력, PM의 경계 검증과 배포 판정 제안은 [기능별 안정성 검증 설계](19-quality-verification-proposal.md)에 정리했다.
