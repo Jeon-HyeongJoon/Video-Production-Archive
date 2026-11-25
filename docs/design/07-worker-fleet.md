@@ -218,7 +218,7 @@ Dispatcher는 [05. 실행, 자원과 배포 설계](05-runtime-deployment.md)의
 ## 6. 저장 위치와 데이터 이동
 
 - USB/SD/HDD가 Worker A에 연결되면 장치 분석·복사 단계는 Worker A에 고정한다.
-- 원본 드라이브의 폴더 inventory는 사람 선택 뒤 그 SOURCE_MEDIA에 접근하는 Worker의 background read-only probe로 실행한다. 이후 FFprobe 검사는 같은 Worker의 typed operation으로 실행한다. Control이 로컬 경로를 다시 열거나 FFprobe를 직접 실행하지 않는다. `ORG-001`, `CFG-011`, `ORG-010`
+- Worker가 관측한 원본 드라이브의 폴더 inventory는 사람 선택 뒤 그 SOURCE_MEDIA에 접근하는 Worker의 background read-only probe로 실행한다. 이후 FFprobe 검사는 같은 Worker의 typed operation으로 실행한다. Control이 로컬 경로를 다시 열거나 FFprobe를 직접 실행하지 않는다. `ORG-001`, `CFG-011`, `ORG-010`
 - 로컬 scratch artifact는 다른 Worker가 직접 볼 수 있다고 가정하지 않는다.
 - 다음 단계가 다른 Worker에서 실행되어야 하면 먼저 등록된 shared storage 또는 명시적인 transfer 단계로 publish한다.
 - 네트워크 공유와 FTP·SFTP 아카이브 Storage도 Worker strict 설정과 전용 Adapter로 연다. storage ID가 같아도 각 Worker heartbeat가 실제 접근 가능 상태를 보고해야 하며 연결이 끊기면 관련 Step은 시도 횟수를 소비하지 않고 `WAITING/DEVICE`가 된다. `DEV-012`

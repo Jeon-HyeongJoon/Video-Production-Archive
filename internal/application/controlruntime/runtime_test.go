@@ -151,59 +151,55 @@ storage:
 
 // Requirement: APP-006
 func TestArchiveRunStartQueuesWorkerInspectionAndCreatesSelectedFolderJobsOnce(t *testing.T) {
+	t.Run("worker-inspection", func(t *testing.T) { exerciseArchiveRunStart(t, false) })
+	t.Run("local-and-worker-inspection", func(t *testing.T) { exerciseArchiveRunStart(t, true) })
+}
+
+func exerciseArchiveRunStart(t *testing.T, localProbe bool) {
+	t.Helper()
 	directory := t.TempDir()
-	archiveRoot := filepath.Join(directory, "archive")
-	if err := os.MkdirAll(archiveRoot, 0o700); err != nil {
+	sourceRoot, archiveRoot := filepath.Join(directory, "source"), filepath.Join(directory, "archive")
+	const localFolder = "391216-local/PGM"
+	if err := os.MkdirAll(filepath.Join(sourceRoot, localFolder), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	configurationPath := filepath.Join(directory, "control.yaml")
-	payload := fmt.Sprintf(`schema_version: 1
-database: {path: data/control.db}
-server:
-  listen_address: 127.0.0.1:0
-  allowed_cidrs: [127.0.0.0/8]
-  allowed_origins: [http://127.0.0.1:8080]
-  trusted_proxies: []
-security: {auth_mode: disabled, mcp_listen_address: 127.0.0.1:0}
-features: {}
-provider_accounts: []
-workers:
-  heartbeat_ttl: 30s
-  definitions:
-    - id: worker-main
-      enabled: true
-      credential_ref: wincred://worker/main
-      processing_kinds: [INSPECT, RENDER, QC, ORGANIZE]
-      allowed_storage_ids: [archive-main]
-storage:
-  - id: archive-main
-    role: ARCHIVE_PRIMARY
-    physical_device_id: archive-drive
-    partition_id: archive-partition
-    volume_id: archive-volume
-    root: %s
-`, archiveRoot)
-	if err := os.WriteFile(configurationPath, []byte(payload), 0o600); err != nil {
+	if err := os.Mkdir(archiveRoot, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	configuration, err := bootconfig.Load(configurationPath)
+	localFile := filepath.Join(sourceRoot, localFolder, "local.mov")
+	if err := os.WriteFile(localFile, []byte("local source fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
+	}
+	configuration := registeredMediaConfiguration(t, directory, sourceRoot, archiveRoot, executable)
+	if !localProbe {
+		configuration.ArchiveOrganization = nil
 	}
 	now := time.Date(2026, 11, 4, 3, 0, 0, 0, time.UTC)
 	runtime, err := controlruntime.OpenWithDependencies(context.Background(), configuration, "v1-test", controlruntime.Dependencies{
 		Secrets: runtimeSecret("service-secret"), Now: func() time.Time { return now },
+		ArchiveIntakeAnalyzers: driveAnalyzerFactoryFixture{now: now},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer runtime.Close()
-	heartbeat := `{"worker_id":"worker-main","snapshot_id":1,"observed_at":"2026-11-04T03:00:00Z","cpu_average_5m":2,"gpu_average_5m":0,"idle_stable_millis":60000,"available_memory_bytes":34359738368,"available_vram_bytes":8589934592,"scratch_free_bytes":536870912000,"heavy_running":0,"light_running":0,"busy_physical_device_ids":[],"accepting_work":true,"accessible_storage_ids":["source-attached","source-attached-archive","archive-main"],"attached_volumes":[{"physical_device_id":"source-device","volume_id":"source-volume","storage_id":"source-attached","archive_storage_id":"source-attached-archive","model":"TEST DISK","label":"10GB 선택","file_system":"NTFS","capacity_bytes":2000000000000,"free_bytes":1000000000000}],"storage_observations":[{"storage_id":"source-attached","connected":true,"access_kind":"ATTACHED_VOLUME","discovery_state":"READY","capacity_bytes":2000000000000,"free_bytes":1000000000000,"discovery_revision":41,"folders":[{"folder":"391216-event-a/PGM","video_count":1,"input_bytes":10000000000,"videos":[{"file_name":"clip.mp4","relative_path":"391216-event-a/PGM/clip.mp4","size_bytes":1024}]},{"folder":"event-b","video_count":2,"input_bytes":20000000000}]},{"storage_id":"archive-main","connected":true,"access_kind":"LOCAL","discovery_state":"READY","capacity_bytes":500000000000,"free_bytes":300000000000,"discovery_revision":1,"folders":[]}]}`
+	heartbeat := `{"worker_id":"worker-main","snapshot_id":1,"observed_at":"2026-11-04T03:00:00Z","cpu_average_5m":2,"gpu_average_5m":0,"idle_stable_millis":60000,"available_memory_bytes":34359738368,"available_vram_bytes":8589934592,"scratch_free_bytes":536870912000,"heavy_running":0,"light_running":0,"busy_physical_device_ids":[],"accepting_work":true,"accessible_storage_ids":["source-main","source-attached","source-attached-archive","archive-main"],"attached_volumes":[{"physical_device_id":"source-device","volume_id":"attached-volume","storage_id":"source-attached","archive_storage_id":"source-attached-archive","model":"TEST DISK","label":"10GB 선택","file_system":"NTFS","capacity_bytes":2000000000000,"free_bytes":1000000000000}],"storage_observations":[{"storage_id":"source-main","connected":true,"access_kind":"LOCAL","discovery_state":"READY","capacity_bytes":2000000000,"free_bytes":1000000000,"discovery_revision":41,"folders":[{"folder":"391216-local/PGM","video_count":1,"input_bytes":20}]},{"storage_id":"source-attached","connected":true,"access_kind":"ATTACHED_VOLUME","discovery_state":"READY","capacity_bytes":2000000000000,"free_bytes":1000000000000,"discovery_revision":41,"folders":[{"folder":"391216-event-a/PGM","video_count":1,"input_bytes":10000000000,"videos":[{"file_name":"clip.mp4","relative_path":"391216-event-a/PGM/clip.mp4","size_bytes":1024}]},{"folder":"event-b","video_count":2,"input_bytes":20000000000}]},{"storage_id":"archive-main","connected":true,"access_kind":"LOCAL","discovery_state":"READY","capacity_bytes":500000000000,"free_bytes":300000000000,"discovery_revision":1,"folders":[]}]}`
 	if response := workerHeartbeatRequest(runtime.Handler(), heartbeat, "service-secret"); response.Code != http.StatusOK {
 		t.Fatalf("dynamic Worker inventory returned %d: %s", response.Code, response.Body.String())
 	}
 	cookie, csrfToken := runtimeSession(t, runtime.Handler())
-	requestBody := `{"archive_run_id":"RUN-REMOTE-1","idempotency_key":"remote:start:1","session_id":"SESSION-REMOTE-1","source_volume_id":"source-volume","expected_candidate_revision":1,"archive_storage_id":"archive-main","input_revision":41,"folder_ids":["391216-event-a/PGM"]}`
+	if localProbe {
+		selectRemote := runtimeRequest(runtime.Handler(), http.MethodPost, "/api/v1/archive-intake-sessions",
+			`{"session_id":"SESSION-REMOTE-1","volume_id":"attached-volume","expected_candidate_revision":1}`, cookie, csrfToken, "http://127.0.0.1:8080")
+		if selectRemote.Code != http.StatusCreated {
+			t.Fatalf("select attached source: %d %s", selectRemote.Code, selectRemote.Body.String())
+		}
+	}
+	requestBody := `{"archive_run_id":"RUN-REMOTE-1","idempotency_key":"remote:start:1","session_id":"SESSION-REMOTE-1","source_volume_id":"attached-volume","expected_candidate_revision":1,"archive_storage_id":"archive-main","input_revision":41,"folder_ids":["391216-event-a/PGM"]}`
 	created := runtimeRequest(runtime.Handler(), http.MethodPost, "/api/v1/archive-intake/runs", requestBody, cookie, csrfToken, "http://127.0.0.1:8080")
 	if created.Code != http.StatusCreated || !strings.Contains(created.Body.String(), `"folder_count":1`) {
 		t.Fatalf("remote Archive Run start returned %d: %s", created.Code, created.Body.String())
@@ -223,20 +219,21 @@ storage:
 		t.Fatalf("fixed pending scope was not projected: %d %s", pending.Code, pending.Body.String())
 	}
 	claimResponse := workerProtocolRequest(runtime.Handler(), "/worker/v1/steps/claim", "", "service-secret")
-	if claimResponse.Code != http.StatusOK || strings.Contains(claimResponse.Body.String(), archiveRoot) {
+	if claimResponse.Code != http.StatusOK || (strings.Contains(claimResponse.Body.String(), archiveRoot) || strings.Contains(claimResponse.Body.String(), sourceRoot)) {
 		t.Fatalf("Worker inspection claim returned %d: %s", claimResponse.Code, claimResponse.Body.String())
 	}
 	var claim struct {
 		Data workerclient.Assignment `json:"data"`
 	}
 	if err := json.Unmarshal(claimResponse.Body.Bytes(), &claim); err != nil || claim.Data.ExecutionSpec.Operation != execution.OperationInspectMedia ||
-		len(claim.Data.ExecutionSpec.Inputs) != 0 || len(claim.Data.ExecutionSpec.Parameters.FolderIDs) != 1 || claim.Data.ExecutionSpec.Parameters.FolderIDs[0] != "391216-event-a/PGM" {
+		claim.Data.ExecutionSpec.Parameters.SourceStorageID != "source-attached" || claim.Data.ExecutionSpec.Parameters.WorkspaceDriveID != "attached-volume" ||
+		claim.Data.ExecutionSpec.Parameters.ArchiveStorageID != "archive-main" || len(claim.Data.ExecutionSpec.Inputs) != 0 || len(claim.Data.ExecutionSpec.Parameters.FolderIDs) != 1 || claim.Data.ExecutionSpec.Parameters.FolderIDs[0] != "391216-event-a/PGM" {
 		t.Fatalf("invalid remote inspection assignment: %+v err=%v", claim.Data, err)
 	}
 	checksum := strings.Repeat("a", 64)
 	identity := []string{claim.Data.ExecutionSpec.Parameters.ArchiveIntakeSessionID, "41", "391216-event-a/PGM/clip.mp4"}
 	observation, err := intake.NewInputFileObservation(intake.InputFileObservation{
-		ID: runtimeStableID("OBSERVATION", identity...), StorageID: "source-attached", WorkspaceDriveID: "source-volume",
+		ID: runtimeStableID("OBSERVATION", identity...), StorageID: "source-attached", WorkspaceDriveID: "attached-volume",
 		RelativePath: "391216-event-a/PGM/clip.mp4", OriginalName: "clip.mp4", SizeBytes: 1_024, Checksum: checksum,
 		ObservedBy: "worker-main", ObservedAt: now,
 	})
@@ -302,6 +299,10 @@ storage:
 	if replayed.Code != http.StatusOK || !strings.Contains(replayed.Body.String(), `"replayed":true`) {
 		t.Fatalf("Archive Run replay returned %d: %s", replayed.Code, replayed.Body.String())
 	}
+	changedScope := strings.Replace(requestBody, `"391216-event-a/PGM"`, `"event-b"`, 1)
+	if conflict := runtimeRequest(runtime.Handler(), http.MethodPost, "/api/v1/archive-intake/runs", changedScope, cookie, csrfToken, "http://127.0.0.1:8080"); conflict.Code != http.StatusConflict {
+		t.Fatalf("settled Worker receipt accepted another folder: %d %s", conflict.Code, conflict.Body.String())
+	}
 	invalid := strings.Replace(requestBody, `"archive_run_id":"RUN-REMOTE-1"`, `"archive_run_id":"RUN-REMOTE-BAD"`, 1)
 	invalid = strings.Replace(invalid, `"idempotency_key":"remote:start:1"`, `"idempotency_key":"remote:start:bad"`, 1)
 	invalid = strings.Replace(invalid, `"input_revision":41`, `"input_revision":40`, 1)
@@ -312,6 +313,54 @@ storage:
 	after := runtimeRequest(runtime.Handler(), http.MethodGet, "/api/v1/jobs", "", nil, "", "")
 	if strings.Count(after.Body.String(), `"template_name":"archive-intake-inspection"`) != 1 {
 		t.Fatalf("invalid start changed the Job queue: %s", after.Body.String())
+	}
+	const localRequest = `{"archive_run_id":"RUN-LOCAL","idempotency_key":"local:start","session_id":"SESSION-LOCAL","source_volume_id":"source-volume","expected_candidate_revision":1,"archive_storage_id":"archive-main","input_revision":%d,"folder_ids":["391216-local/PGM"]}`
+	postStart := func(body string) *httptest.ResponseRecorder {
+		return runtimeRequest(runtime.Handler(), http.MethodPost, "/api/v1/archive-intake/runs", body, cookie, csrfToken, "http://127.0.0.1:8080")
+	}
+	if !localProbe {
+		// A registered source may be mounted only on the Worker in this configuration.
+		if err := os.Rename(sourceRoot, sourceRoot+"-unmounted"); err != nil {
+			t.Fatal(err)
+		}
+		pendingLocal := postStart(fmt.Sprintf(localRequest, 41))
+		if pendingLocal.Code != http.StatusCreated || !strings.Contains(pendingLocal.Body.String(), `"file_count":0`) {
+			t.Fatalf("Worker inspection required a Control-local mount: %d %s", pendingLocal.Code, pendingLocal.Body.String())
+		}
+		return
+	}
+
+	root, err := archive.OpenReadOnlyStorageRoot(sourceRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	localInventory, err := storageinventory.ScanSource(context.Background(), root)
+	root.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The Worker reports revision 41 for this source. A local validation failure must not start a Worker inspection.
+	if denied := postStart(fmt.Sprintf(localRequest, 41)); denied.Code != http.StatusBadRequest {
+		t.Fatalf("registered source accepted the Worker's revision: %d %s", denied.Code, denied.Body.String())
+	}
+	localBody := fmt.Sprintf(localRequest, localInventory.DiscoveryRevision)
+	local := postStart(localBody)
+	if local.Code != http.StatusCreated || !strings.Contains(local.Body.String(), `"file_count":1`) || !strings.Contains(local.Body.String(), `"workspace_drive_id":"source-volume"`) {
+		t.Fatalf("registered source inspection returned %d: %s", local.Code, local.Body.String())
+	}
+	if replay := postStart(localBody); replay.Code != http.StatusOK || !strings.Contains(replay.Body.String(), `"replayed":true`) {
+		t.Fatalf("registered source replay returned %d: %s", replay.Code, replay.Body.String())
+	}
+	if conflict := postStart(strings.Replace(requestBody, "remote:start:1", "local:start", 1)); conflict.Code != http.StatusConflict {
+		t.Fatalf("Worker source replayed a local receipt: %d %s", conflict.Code, conflict.Body.String())
+	}
+	allJobs := runtimeRequest(runtime.Handler(), http.MethodGet, "/api/v1/jobs", "", nil, "", "")
+	if allJobs.Code != http.StatusOK || strings.Count(allJobs.Body.String(), `"template_name":"archive-intake-inspection"`) != 1 ||
+		strings.Count(allJobs.Body.String(), `"template_name":"archive-intake-render-recordings"`) != 2 {
+		t.Fatalf("unexpected local/Worker Jobs: %d %s", allJobs.Code, allJobs.Body.String())
+	}
+	if data, err := os.ReadFile(localFile); err != nil || string(data) != "local source fixture" {
+		t.Fatalf("registered original changed, err=%v", err)
 	}
 }
 

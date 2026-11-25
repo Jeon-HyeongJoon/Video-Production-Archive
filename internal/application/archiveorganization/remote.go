@@ -6,7 +6,6 @@ import (
 	"path"
 	"sort"
 	"strings"
-	"time"
 
 	appintake "videoarchive/internal/application/archiveintake"
 	coreintake "videoarchive/internal/core/archiveintake"
@@ -17,84 +16,18 @@ import (
 	"videoarchive/internal/core/organization"
 	"videoarchive/internal/core/pipeline"
 	"videoarchive/internal/core/resource"
+	"videoarchive/internal/core/storage"
 	"videoarchive/internal/core/vocabulary"
 	"videoarchive/internal/core/worker"
 	"videoarchive/internal/core/workflow"
 )
 
-type WorkerInventory interface {
-	WorkerSelector
-	Statuses(time.Time) []worker.Status
-}
-
 type SnapshotLoader interface {
 	Load(string) (command.Snapshot, error)
 }
 
-// RemoteStartService starts Archive Intake without opening the source on the
-// Control process. The first persisted Job is a pinned Worker inspection.
-type RemoteStartService struct {
-	intake           *appintake.Service
-	intakeRepository IntakeRepository
-	storage          StorageResolver
-	workers          WorkerInventory
-	receipts         ReceiptStore
-	jobs             JobBus
-	archiveRuns      JobBus
-	states           SnapshotLoader
-	now              func() time.Time
-}
-
-func NewRemoteStartService(
-	intakeRepository IntakeRepository,
-	storageResolver StorageResolver,
-	workers WorkerInventory,
-	receipts ReceiptStore,
-	jobs JobBus,
-	archiveRuns JobBus,
-	states SnapshotLoader,
-	now func() time.Time,
-) (*RemoteStartService, error) {
-	intake, err := appintake.NewService(intakeRepository)
-	if err != nil || storageResolver == nil || workers == nil || receipts == nil || jobs == nil || archiveRuns == nil || states == nil || now == nil {
-		return nil, ErrStartRejected
-	}
-	return &RemoteStartService{
-		intake: intake, intakeRepository: intakeRepository, storage: storageResolver, workers: workers,
-		receipts: receipts, jobs: jobs, archiveRuns: archiveRuns, states: states, now: now,
-	}, nil
-}
-
-func (service *RemoteStartService) Start(ctx context.Context, request StartRequest) (Result, error) {
-	request = normalizeStartRequest(request)
-	if err := validateStartRequest(request); err != nil {
-		return Result{}, err
-	}
-	if stored, found, err := service.receipts.FindReceipt(ctx, request.IdempotencyKey); err != nil {
-		return Result{}, err
-	} else if found {
-		return Result{Receipt: stored, Replayed: true}, nil
-	}
-	candidate, err := service.intakeRepository.Candidate(ctx, request.SourceVolumeID)
-	if err != nil || candidate.Revision != request.ExpectedCandidateRevision || !candidate.Connected {
-		return Result{}, errors.Join(ErrStartRejected, err)
-	}
-	if (request.ExpectedWorkerID != "" && request.ExpectedWorkerID != candidate.WorkerID) ||
-		(request.ExpectedSourceStorageID != "" && request.ExpectedSourceStorageID != candidate.StorageID) ||
-		(request.ExpectedWorkspaceDriveID != "" && request.ExpectedWorkspaceDriveID != candidate.VolumeID) {
-		return Result{}, ErrStartRejected
-	}
-	archiveStorage, err := service.storage.ResolveAccess(ctx, request.ArchiveStorageID)
-	if err != nil || archiveStorage.Role != vocabulary.StorageArchivePrimary || archiveStorage.StorageID == candidate.StorageID {
-		return Result{}, errors.Join(ErrStartRejected, err)
-	}
-	definition, err := service.workers.Select(worker.Requirement{
-		ProcessingKinds: []vocabulary.ProcessingKind{vocabulary.ProcessingInspect},
-		StorageIDs:      []string{candidate.StorageID, archiveStorage.StorageID}, PinnedWorkerID: candidate.WorkerID,
-	}, service.now().UTC())
-	if err != nil || !definition.Enabled || definition.ID != candidate.WorkerID {
-		return Result{}, ErrStartRejected
-	}
+// startWorkerInspection queues inspection using the authenticated Worker's selected storage inventory.
+func (service *StartService) startWorkerInspection(ctx context.Context, request StartRequest, candidate coreintake.Candidate, archiveStorage storage.Access) (Result, error) {
 	inventory, selectedBytes, archiveFree, err := service.validateLiveScope(candidate.WorkerID, candidate.StorageID, archiveStorage.StorageID, request.InputRevision, request.FolderIDs)
 	if err != nil || selectedBytes == 0 {
 		return Result{}, errors.Join(ErrStartRejected, err)
@@ -119,16 +52,12 @@ func (service *RemoteStartService) Start(ctx context.Context, request StartReque
 			return Result{}, ErrStartRejected
 		}
 	} else {
-		access, selectErr := service.intake.Select(ctx, appintake.SelectRequest{
+		storedSession, err = service.intake.SelectForWorker(ctx, appintake.SelectRequest{
 			SessionID: request.SessionID, VolumeID: request.SourceVolumeID,
 			ExpectedCandidateRevision: request.ExpectedCandidateRevision, Actor: request.SelectedBy, SelectedAt: request.StartedAt,
 		})
-		if selectErr != nil {
-			return Result{}, errors.Join(ErrStartRejected, selectErr)
-		}
-		storedSession = access.Session
-		if access.Root != nil {
-			_ = access.Root.Close()
+		if err != nil {
+			return Result{}, errors.Join(ErrStartRejected, err)
 		}
 	}
 	replayed := false
@@ -225,7 +154,7 @@ func selectedContexts(inventory worker.StorageObservation, scope organization.Fo
 	return selected
 }
 
-func (service *RemoteStartService) validateLiveScope(workerID, sourceStorageID, archiveStorageID string, revision uint64, selected []string) (worker.StorageObservation, uint64, uint64, error) {
+func (service *StartService) validateLiveScope(workerID, sourceStorageID, archiveStorageID string, revision uint64, selected []string) (worker.StorageObservation, uint64, uint64, error) {
 	for _, status := range service.workers.Statuses(service.now().UTC()) {
 		if status.WorkerID != workerID || (status.State != "ONLINE" && status.State != "BUSY") {
 			continue
@@ -322,8 +251,6 @@ func equalStrings(left, right []string) bool {
 	}
 	return true
 }
-
-var _ Starter = (*RemoteStartService)(nil)
 
 // InspectionCompletionCoordinator turns a completed Worker inspection into
 // catalog facts, policy decisions, and per-folder stage-one Jobs.

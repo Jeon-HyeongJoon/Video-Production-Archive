@@ -253,32 +253,22 @@ func OpenWithDependencies(ctx context.Context, configuration bootconfig.Configur
 			return fail(candidateErr)
 		}
 	}
-	var archiveRuns archiveorganization.Starter
+	var analyzerFactory archiveorganization.AnalyzerFactory
 	if configuration.ArchiveOrganization != nil {
-		analyzerFactory := archiveorganization.AnalyzerFactory(localArchiveIntakeAnalyzerFactory{
+		analyzerFactory = localArchiveIntakeAnalyzerFactory{
 			executable: configuration.ArchiveOrganization.FFprobe.Executable,
 			version:    configuration.ArchiveOrganization.FFprobe.Version,
-		})
+		}
 		if dependencies.ArchiveIntakeAnalyzers != nil {
 			analyzerFactory = dependencies.ArchiveIntakeAnalyzers
 		}
-		starter, startErr := archiveorganization.NewStartService(
-			archiveIntakeRepository, storageRepository, workerRegistry, catalogStore, organizationStore,
-			coordinatorJobBus{service: jobCommands}, batchCommands, analyzerFactory, dependencies.Now,
-		)
-		if startErr != nil {
-			return fail(startErr)
-		}
-		archiveRuns = starter
-	} else {
-		starter, startErr := archiveorganization.NewRemoteStartService(
-			archiveIntakeRepository, storageRepository, workerRegistry, organizationStore,
-			coordinatorJobBus{service: jobCommands}, batchCommands, commandStore, dependencies.Now,
-		)
-		if startErr != nil {
-			return fail(startErr)
-		}
-		archiveRuns = starter
+	}
+	archiveRuns, err := archiveorganization.NewStartService(
+		archiveIntakeRepository, storageRepository, workerRegistry, catalogStore, organizationStore,
+		coordinatorJobBus{service: jobCommands}, batchCommands, commandStore, analyzerFactory, dependencies.Now,
+	)
+	if err != nil {
+		return fail(err)
 	}
 	stageOneProjection, projectionErr := archivetranscription.NewJobStageOneProjection(organizationStore, commandStore)
 	if projectionErr != nil {

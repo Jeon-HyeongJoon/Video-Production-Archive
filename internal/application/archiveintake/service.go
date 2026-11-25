@@ -55,6 +55,19 @@ func NewService(repository Repository) (*Service, error) {
 }
 
 func (service *Service) Select(ctx context.Context, request SelectRequest) (*SessionAccess, error) {
+	return service.selectCandidate(ctx, request, true)
+}
+
+// SelectForWorker persists the same selection without opening a mount in Control.
+func (service *Service) SelectForWorker(ctx context.Context, request SelectRequest) (coreintake.Session, error) {
+	access, err := service.selectCandidate(ctx, request, false)
+	if err != nil {
+		return coreintake.Session{}, err
+	}
+	return access.Session, nil
+}
+
+func (service *Service) selectCandidate(ctx context.Context, request SelectRequest, openLocalRoot bool) (*SessionAccess, error) {
 	if (request.Actor.Type != vocabulary.ActorHuman && request.Actor.Type != vocabulary.ActorArchivist) || request.Actor.ID == "" {
 		return nil, coreintake.ErrSelectionActorRequired
 	}
@@ -67,7 +80,7 @@ func (service *Service) Select(ctx context.Context, request SelectRequest) (*Ses
 		return nil, err
 	}
 	var root *archive.ReadOnlyStorageRoot
-	if candidate.Root != "" {
+	if openLocalRoot && candidate.Root != "" {
 		root, err = archive.OpenReadOnlyStorageRoot(candidate.Root)
 		if err != nil {
 			return nil, err

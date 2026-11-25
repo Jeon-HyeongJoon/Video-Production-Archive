@@ -36,8 +36,9 @@ type AnalyzerFactory interface {
 	New(*archive.ReadOnlyStorageRoot) (MediaAnalyzer, error)
 }
 
-type WorkerSelector interface {
+type WorkerInventory interface {
 	Select(worker.Requirement, time.Time) (worker.Definition, error)
+	Statuses(time.Time) []worker.Status
 }
 
 type StartRequest struct {
@@ -65,11 +66,12 @@ type StartService struct {
 	intake           *appintake.Service
 	intakeRepository IntakeRepository
 	storage          StorageResolver
-	workers          WorkerSelector
+	workers          WorkerInventory
 	catalog          Catalog
 	receipts         ReceiptStore
 	jobs             JobBus
 	archiveRuns      JobBus
+	states           SnapshotLoader
 	analyzers        AnalyzerFactory
 	now              func() time.Time
 }
@@ -77,48 +79,57 @@ type StartService struct {
 func NewStartService(
 	intakeRepository IntakeRepository,
 	storageResolver StorageResolver,
-	workers WorkerSelector,
+	workers WorkerInventory,
 	catalog Catalog,
 	receipts ReceiptStore,
 	jobs JobBus,
 	archiveRuns JobBus,
+	states SnapshotLoader,
 	analyzers AnalyzerFactory,
 	now func() time.Time,
 ) (*StartService, error) {
 	intake, err := appintake.NewService(intakeRepository)
-	if err != nil || storageResolver == nil || workers == nil || catalog == nil || receipts == nil || jobs == nil || archiveRuns == nil || analyzers == nil || now == nil {
+	if err != nil || storageResolver == nil || workers == nil || catalog == nil || receipts == nil || jobs == nil || archiveRuns == nil || states == nil || now == nil {
 		return nil, ErrStartRejected
 	}
 	return &StartService{
 		intake: intake, intakeRepository: intakeRepository, storage: storageResolver, workers: workers,
-		catalog: catalog, receipts: receipts, jobs: jobs, archiveRuns: archiveRuns, analyzers: analyzers,
+		catalog: catalog, receipts: receipts, jobs: jobs, archiveRuns: archiveRuns, states: states, analyzers: analyzers,
 		now: now,
 	}, nil
 }
 
 func (service *StartService) Start(ctx context.Context, request StartRequest) (Result, error) {
-	request.ArchiveRunID = strings.TrimSpace(request.ArchiveRunID)
-	request.IdempotencyKey = strings.TrimSpace(request.IdempotencyKey)
-	request.SessionID = strings.TrimSpace(request.SessionID)
-	request.SourceVolumeID = strings.TrimSpace(request.SourceVolumeID)
-	request.ArchiveStorageID = strings.TrimSpace(request.ArchiveStorageID)
-	request.ExpectedWorkerID = strings.TrimSpace(request.ExpectedWorkerID)
-	request.ExpectedSourceStorageID = strings.TrimSpace(request.ExpectedSourceStorageID)
-	request.ExpectedWorkspaceDriveID = strings.TrimSpace(request.ExpectedWorkspaceDriveID)
-	request.Actor.ID = strings.TrimSpace(request.Actor.ID)
-	request.SelectedBy.ID = strings.TrimSpace(request.SelectedBy.ID)
-	if request.SelectedBy.ID == "" && request.Actor.Type == vocabulary.ActorHuman {
-		request.SelectedBy = request.Actor
+	request = normalizeStartRequest(request)
+	if err := validateStartRequest(request); err != nil {
+		return Result{}, err
 	}
-	if request.ArchiveRunID == "" || request.IdempotencyKey == "" || request.SessionID == "" || request.SourceVolumeID == "" ||
-		request.ExpectedCandidateRevision == 0 || request.ArchiveStorageID == "" || request.InputRevision == 0 || len(request.FolderIDs) == 0 ||
-		(request.Actor.Type != vocabulary.ActorHuman && request.Actor.Type != vocabulary.ActorArchivist) || request.Actor.ID == "" ||
-		!validSelectionActor(request.SelectedBy) || request.StartedAt.IsZero() {
-		return Result{}, ErrStartRejected
+	scope, err := organization.FixFolderScope(organization.FixFolderScopeRequest{
+		DiscoveryRevision: request.InputRevision, DiscoveredFolderIDs: request.FolderIDs, SelectAll: true,
+	})
+	if err != nil {
+		return Result{}, errors.Join(ErrStartRejected, err)
 	}
 	candidate, err := service.intakeRepository.Candidate(ctx, request.SourceVolumeID)
-	if err != nil || candidate.Revision != request.ExpectedCandidateRevision || !candidate.Connected {
+	if err != nil {
 		return Result{}, errors.Join(ErrStartRejected, err)
+	}
+	// Only boot-registered sources carry a Control-local root. A Worker observation carries stable IDs only.
+	localInspection := candidate.Root != "" && service.analyzers != nil
+	if !localInspection {
+		if receipt, found, err := service.receipts.FindReceipt(ctx, request.IdempotencyKey); err != nil {
+			return Result{}, err
+		} else if found {
+			// An exact retry of settled Worker work does not need a live drive or another inspection.
+			session, err := service.intakeRepository.Session(ctx, receipt.SessionID)
+			if err != nil {
+				return Result{}, err
+			}
+			return replayStartReceipt(request, scope, session, receipt)
+		}
+	}
+	if candidate.Revision != request.ExpectedCandidateRevision || !candidate.Connected {
+		return Result{}, ErrStartRejected
 	}
 	if (request.ExpectedWorkerID != "" && request.ExpectedWorkerID != candidate.WorkerID) ||
 		(request.ExpectedSourceStorageID != "" && request.ExpectedSourceStorageID != candidate.StorageID) ||
@@ -138,12 +149,31 @@ func (service *StartService) Start(ctx context.Context, request StartRequest) (R
 		return Result{}, ErrStartRejected
 	}
 
-	folderScope, err := organization.FixFolderScope(organization.FixFolderScopeRequest{
-		DiscoveryRevision: request.InputRevision, DiscoveredFolderIDs: request.FolderIDs, SelectAll: true,
-	})
-	if err != nil {
-		return Result{}, errors.Join(ErrStartRejected, err)
+	if !localInspection {
+		return service.startWorkerInspection(ctx, request, candidate, archiveStorage)
 	}
+	return service.startLocalInspection(ctx, request, candidate, archiveStorage, scope)
+}
+
+func replayStartReceipt(request StartRequest, scope organization.FolderScope, session coreintake.Session, receipt organization.ArchiveOrganizationReceipt) (Result, error) {
+	if receipt.ID != request.ArchiveRunID || receipt.SessionID != request.SessionID || receipt.WorkspaceDriveID != request.SourceVolumeID {
+		return Result{}, command.ErrIdempotencyConflict
+	}
+	if session.CandidateRevision != request.ExpectedCandidateRevision ||
+		(request.ExpectedWorkerID != "" && request.ExpectedWorkerID != session.WorkerID) ||
+		(request.ExpectedSourceStorageID != "" && request.ExpectedSourceStorageID != session.StorageID) ||
+		(request.ExpectedWorkspaceDriveID != "" && request.ExpectedWorkspaceDriveID != session.WorkspaceDriveID) {
+		return Result{}, ErrStartRejected
+	}
+	expected := requestDigest(Request{ArchiveRunID: request.ArchiveRunID, InputRevision: request.InputRevision,
+		Session: &appintake.SessionAccess{Session: session}, ArchiveStorageID: request.ArchiveStorageID, FolderScope: scope})
+	if receipt.InputDigest != expected {
+		return Result{}, command.ErrIdempotencyConflict
+	}
+	return Result{Receipt: receipt, Replayed: true}, nil
+}
+
+func (service *StartService) startLocalInspection(ctx context.Context, request StartRequest, candidate coreintake.Candidate, archiveStorage storage.Access, folderScope organization.FolderScope) (Result, error) {
 	var sessionAccess *appintake.SessionAccess
 	stored, sessionErr := service.intakeRepository.Session(ctx, request.SessionID)
 	if sessionErr == nil {
@@ -154,12 +184,7 @@ func (service *StartService) Start(ctx context.Context, request StartRequest) (R
 		if receipt, found, err := service.receipts.FindReceipt(ctx, request.IdempotencyKey); err != nil {
 			return Result{}, err
 		} else if found {
-			expected := requestDigest(Request{ArchiveRunID: request.ArchiveRunID, InputRevision: request.InputRevision,
-				Session: &appintake.SessionAccess{Session: stored}, ArchiveStorageID: archiveStorage.StorageID, FolderScope: folderScope})
-			if receipt.InputDigest != expected {
-				return Result{}, command.ErrIdempotencyConflict
-			}
-			return Result{Receipt: receipt, Replayed: true}, nil
+			return replayStartReceipt(request, folderScope, stored, receipt)
 		}
 		root, err := archive.OpenReadOnlyStorageRoot(candidate.Root)
 		if err != nil {
@@ -167,6 +192,7 @@ func (service *StartService) Start(ctx context.Context, request StartRequest) (R
 		}
 		sessionAccess = &appintake.SessionAccess{Session: stored, Root: root}
 	} else {
+		var err error
 		sessionAccess, err = service.intake.Select(ctx, appintake.SelectRequest{
 			SessionID: request.SessionID, VolumeID: request.SourceVolumeID,
 			ExpectedCandidateRevision: request.ExpectedCandidateRevision, Actor: request.SelectedBy, SelectedAt: request.StartedAt,
