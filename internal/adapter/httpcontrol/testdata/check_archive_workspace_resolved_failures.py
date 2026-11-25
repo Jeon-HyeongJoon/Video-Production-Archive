@@ -58,8 +58,18 @@ def check(page, base):
 
     def drives(rows):
         drive = next(d for d in rows if d["archive_run_id"] == CURRENT)
+        broken = next(f for f in drive["folders"] if f["folder"] == "broken")
         intro = next(f for f in drive["folders"] if f["folder"] == "intro")
         intro["stages"][-1]["state"] = "FAILED"
+        # The stored transcripts from run 78f include one long segment and one pass.
+        passed = dict(transcript_id="TRANSCRIPT-PASSED", state="PASSED", reasons=[],
+                      duration_millis=16160, segment_count=3, text_character_count=58)
+        broken["transcript_qualities"] = [
+            dict(transcript_id="TRANSCRIPT-LONG", state="REVIEW_RECOMMENDED", reasons=["SEGMENT_TOO_LONG"],
+                 duration_millis=3516100, segment_count=1010, text_character_count=14054),
+            passed,
+        ]
+        intro["transcript_qualities"] = [dict(passed, transcript_id="TRANSCRIPT-INTRO")]
         if confirmed:
             next(d for d in rows if d["workspace_drive_id"] == "VOLUME-2")["archive_run_id"] = NEW
 
@@ -91,6 +101,8 @@ def check(page, base):
     for key in dismissed + retained:
         expect(alert(page, key)).to_be_visible()
     expect(alert(page, f"work:{CURRENT}")).to_have_count(0)
+    review_alert = alert(page, "review:VOLUME-1:broken")
+    review_before = review_alert.count()
 
     # The Archivist confirms both failures as another drive and Job report new ones.
     confirmed = True
@@ -112,7 +124,19 @@ def check(page, base):
     expect(row(page, "attention-jobs", UNRESOLVED)).to_be_visible()
     expect(row(page, "attention-jobs", RESOLVED)).to_have_count(0)
     expect(alert(page, f"work:{RESOLVED}")).to_have_count(0)
-    page.locator("#alert-button").click()
+    assert (review_before, review_alert.count()) == (1, 1), (
+        f"same-folder quality alerts before/after acknowledgement: {review_before}/{review_alert.count()}")
+    expect(alert(page, "review:VOLUME-1:intro")).to_have_count(0)
+    review_alert.click()
+    panel = page.locator('#drive-problems [data-folder-id="broken"][data-kind="review"]')
+    expect(panel).to_have_attribute("data-open", "true")
+    quality = panel.locator(".transcript-quality .quality")
+    expect(quality).to_have_count(1)
+    expect(quality).to_have_attribute("data-transcript-id", "TRANSCRIPT-LONG")
+    expect(quality.locator(".reasons")).to_have_text("음성 인식 구간이 김")
+    expect(quality.locator(".metrics")).to_have_text("3516.1초 · 1,010구간 · 14,054자")
+    expect(page.locator('#drive-problems [data-kind="fault"]')).to_have_count(0)
+    page.goto(base + "/#/jobs", wait_until="networkidle")
 
     expect(page.locator("#completed-jobs")).to_have_attribute("aria-label", "작업 이력")
     page.locator("#completed-jobs .lane-toggle").click()

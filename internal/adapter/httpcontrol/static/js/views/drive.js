@@ -10,7 +10,7 @@ import {
   label, stageSignal, stateSignal, activeStates, humanWait, formatCount, formatBytes, formatSize, shortTime, clockTime, mutation, newID,
 } from "../core.js";
 import {
-  store, ui, stale, refresh, driveView, folderKey, folderProblem, folderState, folderSignal, folderProgress, driveProblems,
+  store, ui, stale, refresh, driveView, folderKey, folderProblem, folderState, folderSignal, folderProgress, openDriveProblems,
   drivePhase, driveName, driveProgress, driveConnection, folderDiscoveryText, isRunning, jobDetail, openNewWork, driveOutcome,
 } from "../store.js";
 import { DiagnoseFailure } from "../agent.js";
@@ -345,14 +345,17 @@ function ProblemBody({ drive: current, folder, problem, open }) {
   return html`<div class="problem-body"><span class="muted">${label("stage", stage.stage_id)} · ${label("wait", stage.wait_reason)} 대기${count}</span></div>`;
 }
 
+const problemKey = ([folder, problem]) => `${problem.kind}:${folder.folder}`;
+
 function ProblemPanel({ drive: current, folder, problem, entering }) {
-  const open = useComputed(() => ui.openProblem.value === folder.folder).value;
+  const key = problemKey([folder, problem]);
+  const open = useComputed(() => ui.openProblem.value === key).value;
   const last = useRef(problem);
   if (problem) last.current = problem;
   const shown = last.current;
   return html`<div class="problem-panel" data-folder-id=${folder.folder} data-kind=${shown.kind} data-signal=${shown.signal} data-new=${entering ? "true" : null} data-open=${open ? "true" : "false"}
     aria-label=${`${shown.title} ${folder.folder}`}>
-    <button type="button" class="problem-head" aria-expanded=${open ? "true" : "false"} onClick=${() => { ui.openProblem.value = open ? "" : folder.folder; }}>
+    <button type="button" class="problem-head" aria-expanded=${open ? "true" : "false"} onClick=${() => { ui.openProblem.value = open ? "" : key; }}>
       <${StatusIcon} kind=${shown.signal} />
       <span class="problem-line"><b class="problem-title">${folder.folder}</b><span>${shown.kind === "fault" ? reasonOf(current, folder, shown) : `${shown.title} · ${reasonOf(current, folder, shown)}`}</span></span>
       <span class="token" hidden=${shown.kind === "fault"}>${shown.token}</span>
@@ -370,34 +373,35 @@ const PROBLEMS_SHOWN = 30;
 export function Problems({ drive: current, items, id = "drive-problems" }) {
   const open = ui.openProblem.value;
   const shown = items.length > PROBLEMS_SHOWN
-    ? items.filter(([folder], index) => index < PROBLEMS_SHOWN || folder.folder === open) : items;
+    ? items.filter((item, index) => index < PROBLEMS_SHOWN || problemKey(item) === open) : items;
   return html`<${Fold} open=${items.length > 0} keep=${true}>
     <section class="section" id=${id} aria-label="직접 확인할 항목">
       <h2 class="section-title">직접 확인할 항목${" "}<span class="num">${formatCount(items.length)}</span></h2>
       <div class="card-list">
-        <${Presence} items=${shown} keyOf=${([folder]) => folder.folder}>${([folder, problem], entry) => html`<${ProblemPanel} drive=${current} folder=${folder} problem=${problem} entering=${entry.entering} />`}<//>
+        <${Presence} items=${shown} keyOf=${problemKey}>${([folder, problem], entry) => html`<${ProblemPanel} drive=${current} folder=${folder} problem=${problem} entering=${entry.entering} />`}<//>
       </div>
       ${items.length > shown.length ? html`<p class="more-note">외 ${formatCount(items.length - shown.length)}건 · 아래 폴더 표에서 확인</p>` : null}
     </section>
   <//>`;
 }
 
-// openFirstProblem opens the problem a link names, else the first problem.
-export function useOpenProblem(current, items = driveProblems(current)) {
-  useEffect(() => {
-    const named = route.peek().query.get("folder") || "";
-    const first = items[0]?.[0]?.folder || "";
-    const problems = new Set(items.map(([folder]) => folder.folder));
-    batch(() => {
-      ui.openProblem.value = named && problems.has(named) ? named : first;
-      if (named && !problems.has(named)) ui.openFolder.value = named;
-    });
-  }, [current?.workspace_drive_id, route.value.full]);
+function openLinkedProblem(items, query) {
+  const named = query.get("folder");
+  const kind = query.get("issue");
+  const match = items.find(([folder, problem]) => folder.folder === named && (!kind || problem.kind === kind));
+  const selected = match || items[0];
+  batch(() => {
+    ui.openProblem.value = selected ? problemKey(selected) : "";
+    if (named && !match) ui.openFolder.value = named;
+  });
+}
+
+export function useOpenProblem(current, items) {
+  useEffect(() => openLinkedProblem(items, route.peek().query), [current?.workspace_drive_id, route.value.full]);
 }
 
 onRepeat((next) => {
-  const named = next.query.get("folder");
-  if (named) ui.openProblem.value = named;
+  if (next.driveID && next.query.has("folder")) openLinkedProblem(openDriveProblems(driveView(next.driveID)), next.query);
 });
 
 // ─── Folders: list or calendar, drawn by position for a long drive ──────────
@@ -716,7 +720,8 @@ function ProxyInventory({ drive }) {
 
 export function DriveScreen({ id }) {
   const current = driveView(id);
-  useOpenProblem(current);
+  const problems = openDriveProblems(current);
+  useOpenProblem(current, problems);
   if (!current) return html`<div class="page-head"><div class="page-title"><h1 id="drive-title">${id}</h1></div></div><${Empty} text="드라이브 없음" />`;
   const worker = store.workers.value.find((item) => item.worker_id === current.worker_id);
   const hover = `${current.worker_id} ${label("worker", worker?.state)} · → ${current.archive_storage_id || "저장 위치 미선택"} · ${current.archive_run_id || "작업 없음"} · r${current.input_revision} · ${formatCount(current.folder_count)} 폴더 · ${formatCount(current.file_count)} 영상`;
@@ -734,7 +739,7 @@ export function DriveScreen({ id }) {
     html`<${DriveOverview} key="overview" drive=${current} id="drive-overview" progressID="drive-progress" />`,
     html`<${StatusLine} key="status" />`,
     html`<${ProxyInventory} key=${id} drive=${current} />`,
-    html`<${Problems} key="problems" drive=${current} items=${driveProblems(current)} />`,
+    html`<${Problems} key="problems" drive=${current} items=${problems} />`,
     html`<${CompletedWork} key="completed" items=${current.completed_work || []} />`,
     current.inventory.length || current.scope.length
       ? html`<${Folders} key="folders" drive=${current} names=${current.inventory.length ? current.inventory : current.scope} />` : null,

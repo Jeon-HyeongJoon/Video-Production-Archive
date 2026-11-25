@@ -6,7 +6,7 @@
 import { html, useEffect, useRef } from "../lib.js";
 import { label, stateSignal, formatBytes, formatPercent, formatCount, clockTime } from "../core.js";
 import {
-  store, allDrives, allSessions, drivePhase, driveName, driveProgress, driveProblems, driveConnection, availability, driveOutcome,
+  store, allDrives, allSessions, drivePhase, driveName, driveProgress, openDriveProblems, driveConnection, availability, driveOutcome,
 } from "../store.js";
 import { route } from "../router.js";
 import { StatusIcon, Chevron, Swap, Meter, Fine, IssueTags, Empty } from "../ui.js";
@@ -75,7 +75,7 @@ function DriveRow({ drive: current }) {
   const outcome = driveOutcome(current);
   const connection = driveConnection(current);
   const progress = driveProgress(current);
-  const problems = driveProblems(current);
+  const problems = openDriveProblems(current);
   const fault = problems.filter(([, problem]) => problem.signal === "fault").length;
   return html`<a class="trow" role="row" href=${`#/drives/${encodeURIComponent(current.workspace_drive_id)}`} data-shared="row" data-drive-id=${current.workspace_drive_id}>
     <b>${driveName(current)}</b>

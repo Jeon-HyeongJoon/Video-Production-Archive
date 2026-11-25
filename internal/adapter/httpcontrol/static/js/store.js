@@ -350,9 +350,7 @@ export function archiveCandidates(current) {
 
 // ─── Problems: failures and human waits, with the place that resolves them ──
 
-// folderProblem reads stored StepState and WaitReason only. Resource waits and
-// normal progress are not problems.
-export function folderProblem(folder) {
+function workflowProblem(folder) {
   const stages = folder.stages || [];
   const failed = stages.find((stage) => stage.state === "FAILED");
   const waiting = stages.find((stage) => stage.state === "WAITING" && humanWait.has(stage.wait_reason));
@@ -363,24 +361,37 @@ export function folderProblem(folder) {
     const word = waiting.wait_reason === "APPROVAL" ? "승인 필요" : "직접 입력 필요";
     return { kind: "wait", signal: "decide", title: word, word, token: "대기", reason: waiting.wait_reason, stage: waiting };
   }
-  const reviews = (folder.transcript_qualities || []).filter((quality) => quality.state === "REVIEW_RECOMMENDED");
-  if (reviews.length) return { kind: "review", signal: "decide", title: "자막·텍스트 확인 권장", word: "자막·텍스트 확인 권장", token: "확인" };
   return null;
+}
+
+function transcriptReview(folder) {
+  if (!folder.transcript_qualities?.some((quality) => quality.state === "REVIEW_RECOMMENDED")) return null;
+  return { kind: "review", signal: "decide", title: "자막·텍스트 확인 권장", word: "자막·텍스트 확인 권장", token: "확인" };
+}
+
+// A folder row has one status. The problem list includes independent findings.
+export function folderProblem(folder) {
+  return workflowProblem(folder) || transcriptReview(folder);
 }
 
 const SIGNAL_RANK = { fault: 2, decide: 1 };
 
 // driveProblems lists a drive's folder problems, failures first.
 export function driveProblems(current) {
-  return (current?.folders || []).map((folder) => [folder, folderProblem(folder)]).filter(([, problem]) => problem)
-    .sort(([, left], [, right]) => (SIGNAL_RANK[right.signal] || 0) - (SIGNAL_RANK[left.signal] || 0));
+  const problems = [];
+  for (const folder of current?.folders || []) {
+    const workflow = workflowProblem(folder);
+    const review = transcriptReview(folder);
+    if (workflow) problems.push([folder, workflow]);
+    if (review) problems.push([folder, review]);
+  }
+  return problems.sort(([, left], [, right]) => SIGNAL_RANK[right.signal] - SIGNAL_RANK[left.signal]);
 }
 
-// Detail screens retain the failed stages. Only the current run's management
-// alerts and open issue counts consume its persisted acknowledgement.
-function openDriveProblems(current) {
+// Acknowledgement closes the run's failure while its recorded evidence remains.
+export function openDriveProblems(current) {
   const problems = driveProblems(current);
-  return failureAcknowledged(workOf(current.archive_run_id)) ? problems.filter(([, problem]) => problem.kind !== "fault") : problems;
+  return failureAcknowledged(workOf(current?.archive_run_id)) ? problems.filter(([, problem]) => problem.kind !== "fault") : problems;
 }
 
 // folderState is the one word a folder row shows when nothing needs a person.
@@ -498,7 +509,10 @@ export function problemSubject(item) {
 // problemPath is the route where a person resolves the problem.
 export function problemPath(item) {
   if (item.kind === "work") return `#/runs/${encodeURIComponent(item.workID)}`;
-  if (item.driveID) return `#/drives/${encodeURIComponent(item.driveID)}${item.folder ? `?folder=${encodeURIComponent(item.folder)}` : ""}`;
+  if (item.driveID) {
+    const drivePath = `#/drives/${encodeURIComponent(item.driveID)}`;
+    return item.folder ? `${drivePath}?folder=${encodeURIComponent(item.folder)}${item.kind === "review" ? "&issue=review" : ""}` : drivePath;
+  }
   if (item.kind === "worker") return `#/connections?worker=${encodeURIComponent(item.workerID)}`;
   if (item.kind === "job") return `#/jobs/${encodeURIComponent(item.jobID)}`;
   if (item.kind === "host") return `#/connections?host=${encodeURIComponent(item.hostID)}`;
