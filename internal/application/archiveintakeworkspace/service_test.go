@@ -347,10 +347,14 @@ func TestArchiveRunProjectionUsesLatestCompletedCatalogPublicationTime(t *testin
 	for _, test := range []struct {
 		name          string
 		stageTwoState workflow.StepState
+		failedSibling bool
+		wantPhase     string
 		want          time.Time
 	}{
-		{name: "completed stage two publication", stageTwoState: workflow.Completed, want: stageTwoAt},
-		{name: "unfinished stage two publication", stageTwoState: workflow.Running, want: stageOneAt},
+		{name: "completed stage two publication", stageTwoState: workflow.Completed, wantPhase: "COMPLETED", want: stageTwoAt},
+		{name: "unclaimed stage two publication", stageTwoState: workflow.Queued, wantPhase: "STAGE_TWO_RUNNING", want: stageOneAt},
+		{name: "another transcription in the same folder failed", stageTwoState: workflow.Running, failedSibling: true, wantPhase: "STAGE_TWO_RUNNING", want: stageOneAt},
+		{name: "unfinished stage two publication", stageTwoState: workflow.Running, wantPhase: "STAGE_TWO_RUNNING", want: stageOneAt},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			jobs := workstationJobs{
@@ -377,6 +381,12 @@ func TestArchiveRunProjectionUsesLatestCompletedCatalogPublicationTime(t *testin
 					}},
 				}),
 			}
+			if test.failedSibling {
+				jobs["STT-FAILED"] = jobSnapshot(t, job.State{
+					ID: "STT-FAILED", Revision: 2, TemplateName: "archive-transcription", TargetTitle: "recording",
+					CurrentStepID: "transcript", Steps: []job.Step{{Workflow: workflow.Step{ID: "transcript", State: workflow.Failed}, ExecutionSpec: archiveRunSpec("ARCHIVE-RUN-1", "recording")}},
+				})
+			}
 			service, err := archiveintakeworkspace.New(store, jobs)
 			if err != nil {
 				t.Fatal(err)
@@ -385,7 +395,7 @@ func TestArchiveRunProjectionUsesLatestCompletedCatalogPublicationTime(t *testin
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(views) != 1 || !views[0].CatalogUpdatedAt.Equal(test.want) {
+			if len(views) != 1 || views[0].ArchiveRunState != test.wantPhase || !views[0].CatalogUpdatedAt.Equal(test.want) {
 				t.Fatalf("catalog publication time was not projected from the latest completed step: %+v", views)
 			}
 		})

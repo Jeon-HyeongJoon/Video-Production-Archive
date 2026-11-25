@@ -31,6 +31,7 @@ import (
 	"videoarchive/internal/adapter/workerconfig"
 	"videoarchive/internal/application/archiveorganization"
 	"videoarchive/internal/application/archivistcontrol"
+	"videoarchive/internal/application/archivistloop"
 	"videoarchive/internal/application/capability"
 	"videoarchive/internal/application/systemstatus"
 	"videoarchive/internal/application/workdiagnostics"
@@ -338,9 +339,11 @@ func TestControlRuntimeStartsArchiveOrganizationFromRegisteredSourceStorage(t *t
 		t.Fatal(err)
 	}
 	configuration := registeredMediaConfiguration(t, directory, sourceRoot, workingRoot, executable)
+	host := runtimeTestConfiguration(t)
+	configuration.ArchivistHosts, configuration.RuntimeHeartbeatTTL, configuration.ArchivistTurnLeaseTTL = host.ArchivistHosts, host.RuntimeHeartbeatTTL, host.ArchivistTurnLeaseTTL
 	now := time.Date(2026, 10, 30, 22, 0, 0, 0, time.UTC)
 	runtime, err := controlruntime.OpenWithDependencies(context.Background(), configuration, "v1-test", controlruntime.Dependencies{
-		Secrets: runtimeSecret("service-secret"), Now: func() time.Time { return now },
+		Secrets: runtimeSecret("runtime-service-secret"), Now: func() time.Time { return now },
 		ArchiveIntakeAnalyzers: driveAnalyzerFactoryFixture{now: now},
 	})
 	if err != nil {
@@ -348,7 +351,7 @@ func TestControlRuntimeStartsArchiveOrganizationFromRegisteredSourceStorage(t *t
 	}
 	defer runtime.Close()
 	heartbeat := `{"worker_id":"worker-main","snapshot_id":1,"observed_at":"2026-10-30T22:00:00Z","cpu_average_5m":2,"gpu_average_5m":0,"idle_stable_millis":60000,"available_memory_bytes":34359738368,"available_vram_bytes":8589934592,"scratch_free_bytes":536870912000,"heavy_running":0,"light_running":0,"busy_physical_device_ids":[],"accepting_work":true,"accessible_storage_ids":["source-main","archive-main"]}`
-	if response := workerHeartbeatRequest(runtime.Handler(), heartbeat, "service-secret"); response.Code != http.StatusOK {
+	if response := workerHeartbeatRequest(runtime.Handler(), heartbeat, "runtime-service-secret"); response.Code != http.StatusOK {
 		t.Fatalf("Worker heartbeat before Archive Run start returned %d: %s", response.Code, response.Body.String())
 	}
 	cookie, csrfToken := runtimeSession(t, runtime.Handler())
@@ -413,18 +416,23 @@ func TestControlRuntimeStartsArchiveOrganizationFromRegisteredSourceStorage(t *t
 		}
 	}
 	heartbeat = strings.Replace(heartbeat, `"snapshot_id":1`, `"snapshot_id":2`, 1)
-	if response := workerHeartbeatRequest(runtime.Handler(), heartbeat, "service-secret"); response.Code != http.StatusOK {
+	if response := workerHeartbeatRequest(runtime.Handler(), heartbeat, "runtime-service-secret"); response.Code != http.StatusOK {
 		t.Fatalf("short-idle Worker heartbeat/dispatch returned %d: %s", response.Code, response.Body.String())
 	}
-	claimed := workerProtocolRequest(runtime.Handler(), "/worker/v1/steps/claim", "", "service-secret")
+	claimed := workerProtocolRequest(runtime.Handler(), "/worker/v1/steps/claim", "", "runtime-service-secret")
 	if claimed.Code != http.StatusOK || !strings.Contains(claimed.Body.String(), `"step_id":"render"`) {
 		t.Fatalf("IMMEDIATE render was not claimable before five idle minutes: %d %s", claimed.Code, claimed.Body.String())
 	}
+	const turn = `{"turn_id":"TURN-PUBLICATION","request_id":"REQUEST-PUBLICATION","prompt":"현재 보관 진행 상태를 조회해 주세요.","work_reference":{"kind":"ARCHIVE_RUN","work_id":"RUN-DRIVE-1","revision":1}}`
+	startArchivistTestTurn(t, runtime, "SESSION-PUBLICATION", "TURN-PUBLICATION", "REQUEST-PUBLICATION", turn)
 	stageOneSteps := []string{settleClaimedFixtureStep(t, runtime.Handler(), configuration.DatabasePath, claimed)}
 	for len(stageOneSteps) < 4 {
-		claim := workerProtocolRequest(runtime.Handler(), "/worker/v1/steps/claim", "", "service-secret")
+		claim := workerProtocolRequest(runtime.Handler(), "/worker/v1/steps/claim", "", "runtime-service-secret")
 		if claim.Code != http.StatusOK {
 			t.Fatalf("claim stage one step %d returned %d: %s", len(stageOneSteps)+1, claim.Code, claim.Body.String())
+		}
+		if len(stageOneSteps) == 3 {
+			assertCatalogPublicationState(t, runtime, "FOLDER", "RUNNING", "STAGE_ONE_RUNNING", "ACTIVE")
 		}
 		stageOneSteps = append(stageOneSteps, settleClaimedFixtureStep(t, runtime.Handler(), configuration.DatabasePath, claim))
 	}
@@ -443,25 +451,85 @@ func TestControlRuntimeStartsArchiveOrganizationFromRegisteredSourceStorage(t *t
 		time.Sleep(20 * time.Millisecond)
 	}
 	heartbeat = strings.Replace(heartbeat, `"snapshot_id":2`, `"snapshot_id":3`, 1)
-	if response := workerHeartbeatRequest(runtime.Handler(), heartbeat, "service-secret"); response.Code != http.StatusOK {
+	if response := workerHeartbeatRequest(runtime.Handler(), heartbeat, "runtime-service-secret"); response.Code != http.StatusOK {
 		t.Fatalf("stage two dispatch heartbeat returned %d: %s", response.Code, response.Body.String())
 	}
 	stageTwoSteps := make([]string, 0, 6)
 	for len(stageTwoSteps) < 6 {
-		claim := workerProtocolRequest(runtime.Handler(), "/worker/v1/steps/claim", "", "service-secret")
+		claim := workerProtocolRequest(runtime.Handler(), "/worker/v1/steps/claim", "", "runtime-service-secret")
 		if claim.Code != http.StatusOK {
 			t.Fatalf("claim stage two step %d returned %d: %s", len(stageTwoSteps)+1, claim.Code, claim.Body.String())
+		}
+		if len(stageTwoSteps) == 5 {
+			assertCatalogPublicationState(t, runtime, "TRANSCRIPTION", "RUNNING", "STAGE_TWO_RUNNING", "ACTIVE")
 		}
 		stageTwoSteps = append(stageTwoSteps, settleClaimedFixtureStep(t, runtime.Handler(), configuration.DatabasePath, claim))
 	}
 	if strings.Join(stageTwoSteps, ",") != "audio,transcript,subtitle,transcript_text,archive_package_revision,archive_catalog" {
 		t.Fatalf("stage two order is invalid: %v", stageTwoSteps)
 	}
+	assertCatalogPublicationState(t, runtime, "TRANSCRIPTION", "COMPLETED", "COMPLETED", "COMPLETED")
 	finalJobs := runtimeRequest(runtime.Handler(), http.MethodGet, "/api/v1/jobs", "", nil, "", "")
 	if finalJobs.Code != http.StatusOK ||
 		strings.Count(finalJobs.Body.String(), `"template_name":"archive-intake-render-recordings"`) != 1 ||
 		strings.Count(finalJobs.Body.String(), `"template_name":"archive-transcription"`) != 1 {
 		t.Fatalf("separate stage Jobs are missing from the projection: %d %s", finalJobs.Code, finalJobs.Body.String())
+	}
+}
+
+// No Worker result can arrive during these reads. Each surface observes the
+// same durable child state even if the background run monitor also reads it.
+func assertCatalogPublicationState(t *testing.T, rt *controlruntime.Runtime, role, stepState, phase, outcome string) {
+	t.Helper()
+	get := func(path string, response any) {
+		t.Helper()
+		r := runtimeRequest(rt.Handler(), http.MethodGet, path, "", nil, "", "")
+		if r.Code != http.StatusOK || json.Unmarshal(r.Body.Bytes(), response) != nil {
+			t.Fatalf("%s returned %d: %s", path, r.Code, r.Body)
+		}
+	}
+	var work struct {
+		Data struct {
+			Summary  struct{ State string }
+			Children []struct {
+				Role string
+				Job  struct {
+					Step  string `json:"current_step_id"`
+					State string `json:"step_state"`
+				}
+			}
+		}
+	}
+	get("/api/v1/work/RUN-DRIVE-1", &work)
+	var reportedStep, reportedState string
+	for _, child := range work.Data.Children {
+		if child.Role == role {
+			reportedStep, reportedState = child.Job.Step, child.Job.State
+		}
+	}
+	var drives struct {
+		Data []struct {
+			ID    string `json:"archive_run_id"`
+			Phase string `json:"archive_run_state"`
+		}
+	}
+	get("/api/v1/archive-intake", &drives)
+	var drivePhase string
+	for _, drive := range drives.Data {
+		if drive.ID == "RUN-DRIVE-1" {
+			drivePhase = drive.Phase
+		}
+	}
+	ctx := archivistloop.RuntimeContext{SessionID: "SESSION-PUBLICATION", TurnID: "TURN-PUBLICATION", FencingToken: 1}
+	call := archivistloop.NewToolEnvelope("archive-archivist", ctx, role+"-"+stepState, "archive.work.diagnostics.get.v1", json.RawMessage("{}"))
+	response := sendIncidentCall(t, rt, call)
+	var diagnostic struct{ Data workdiagnostics.Snapshot }
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &diagnostic) != nil {
+		t.Fatalf("Archivist diagnostics returned %d: %s", response.Code, response.Body)
+	}
+	t.Logf("%s child=%s/%s drive=%s work=%s archivist=%s", role, reportedStep, reportedState, drivePhase, work.Data.Summary.State, diagnostic.Data.WorkState)
+	if reportedStep != "archive_catalog" || reportedState != stepState || drivePhase != phase || work.Data.Summary.State != outcome || string(diagnostic.Data.WorkState) != outcome {
+		t.Errorf("%s requires catalog=%s, drive=%s, work/Archivist=%s", role, stepState, phase, outcome)
 	}
 }
 
@@ -1683,7 +1751,7 @@ func settleClaimedFixtureStep(t *testing.T, handler http.Handler, databasePath s
 		t, databasePath, payload.Data.JobID, payload.Data.StepID, payload.Data.FencingToken,
 		"fixture://"+payload.Data.StepID+"-verified",
 	)
-	response := workerProtocolRequest(handler, "/worker/v1/steps/result", result, "service-secret")
+	response := workerProtocolRequest(handler, "/worker/v1/steps/result", result, "runtime-service-secret")
 	if response.Code != http.StatusOK {
 		t.Fatalf("settle %s/%s returned %d: %s", payload.Data.JobID, payload.Data.StepID, response.Code, response.Body.String())
 	}

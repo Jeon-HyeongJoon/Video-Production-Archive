@@ -175,6 +175,8 @@ Archivist용 MCP는 드라이브·폴더 조회, 1단계 시작, 상태 조회, 
 
 원본 드라이브 상태는 stable 논리 Volume identity와 최신 탐색 revision 및 아카이브 실행 이력에서 계산한다. 같은 PhysicalDevice의 다른 Volume은 별도 드라이브로 투영하며 PhysicalDevice identity는 I/O 충돌 키로만 유지한다. 해당 ArchiveRun에 실행 가능한 1·2단계 작업이 없으면 완료로 보고하되 HOLD 수와 명시적 분류 필요 상태는 별도 필드로 유지한다. HOLD가 해소되면 같은 ArchiveRun에 후속 작업을 붙이고 다시 진행 상태가 될 수 있다.
 
+1·2단계의 마지막 `archive_catalog`도 실행 범위에 속한다. 패키지나 자막이 만들어져도 해당 Job의 카탈로그 게시가 남아 있으면 단계 진행을 유지한다. 같은 폴더에서 전사 Job 하나가 실패해도 다른 전사의 미종결 게시는 남은 작업에 포함한다. Control은 이 단계에서 STT 자동 시작과 Archivist 전체 완료 재호출을 판정한다. 작업 상세와 고정 작업 진단의 업무 결과는 하위 Job의 실패·사람 대기·미종결 상태와 취소 이력을 함께 반영한다. `ORG-013`, `DSH-006`, `DSH-027~028`, `LRH-012`
+
 한 폴더나 영상의 실패·HOLD는 다른 폴더를 막지 않는다. 원본 분리와 네트워크 Storage 끊김은 해당 Step만 `DEVICE`로 기다린다. WaitReason이 없는 상태에서 사람·자원 대기를 추론하지 않는다.
 
 ## 9. 아카이브 작업 공간

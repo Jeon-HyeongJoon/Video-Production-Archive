@@ -286,7 +286,7 @@ func (service *Service) Projection(ctx context.Context) ([]DriveView, error) {
 						view.ArchiveState = packageState
 					}
 				}
-				view.CanAddTranscription = view.ArchiveState == archive.PackageStored && organization.TranscriptionEligible(decision, true)
+				view.CanAddTranscription = view.StepState == workflow.Completed && view.ArchiveState == archive.PackageStored && organization.TranscriptionEligible(decision, true)
 			} else if decision.Disposition == vocabulary.OrganizationExcludeFromRun {
 				view.CurrentStepID, view.StepState = "excluded_from_run", workflow.Completed
 			} else if decision.Disposition == vocabulary.OrganizationHold {
@@ -374,7 +374,7 @@ func (service *Service) Projection(ctx context.Context) ([]DriveView, error) {
 		}
 		state.view.FolderCount = len(state.view.Folders)
 		state.view.StageOneRemaining, state.view.StageTwoRemaining, state.view.HoldCount,
-			state.view.EligibleTranscriptionCount = summarizeFolders(state.view.Folders)
+			state.view.EligibleTranscriptionCount = summarizeFolders(&state.view, transcriptionJobs)
 		if state.view.ArchiveRunID != "" {
 			state.view.ArchiveRunState = archiveRunState(state.view)
 			state.view.State = driveStateName(state.view)
@@ -1124,14 +1124,21 @@ func aggregateStageViews(values []StageView) (workflow.StepState, vocabulary.Wai
 }
 
 func aggregateStageTwoState(states []job.State) (string, workflow.StepState) {
-	stages := projectStageTwoJobs(states)
-	for _, desired := range []workflow.StepState{
-		workflow.Failed, workflow.Waiting, workflow.Running, workflow.Verifying,
-		workflow.Reserved, workflow.Paused, workflow.Queued, workflow.Cancelled,
-	} {
-		for _, stage := range stages {
-			if stage.State == desired {
-				return stage.ID, desired
+	// Folder display stages omit the independent catalog record. Derive the
+	// current state from each Job's actual step, including final publication.
+	current := make([]StageView, 0, len(states))
+	for _, state := range states {
+		id := state.CurrentStepID
+		if id == "archive_package_revision" {
+			id = "add"
+		}
+		current = append(current, StageView{ID: id, State: currentStepState(state)})
+	}
+	status, _, _ := aggregateStageViews(current)
+	if status != workflow.Completed {
+		for _, step := range orderedStages(current) {
+			if step.State == status {
+				return step.ID, status
 			}
 		}
 	}
@@ -1228,8 +1235,8 @@ func orderedStages(stages []StageView) []StageView {
 	return result
 }
 
-func summarizeFolders(folders []FolderView) (stageOneRemaining, stageTwoRemaining, holds, eligible int) {
-	for _, folder := range folders {
+func summarizeFolders(drive *DriveView, transcriptionJobs map[string][]job.State) (stageOneRemaining, stageTwoRemaining, holds, eligible int) {
+	for _, folder := range drive.Folders {
 		if folder.Disposition == vocabulary.OrganizationExcludeFromRun {
 			continue
 		}
@@ -1237,15 +1244,19 @@ func summarizeFolders(folders []FolderView) (stageOneRemaining, stageTwoRemainin
 			holds++
 			continue
 		}
-		stageOneTerminal := folder.ArchiveState.Valid() || folder.StepState == workflow.Failed || folder.StepState == workflow.Cancelled
+		stageOneTerminal := (folder.ArchiveState.Valid() && folder.StepState == workflow.Completed) || folder.StepState == workflow.Failed || folder.StepState == workflow.Cancelled
 		if folder.TranscriptionJobID == "" && !stageOneTerminal {
 			stageOneRemaining++
 		}
 		if folder.CanAddTranscription {
 			eligible++
 		}
-		if folder.TranscriptionJobID != "" && folder.StepState != workflow.Completed &&
-			folder.StepState != workflow.Failed && folder.StepState != workflow.Cancelled {
+		// One failed transcription can share a folder with another Job that
+		// still has work. Count the folder once until every Job settles.
+		if slices.ContainsFunc(transcriptionJobs[drive.ArchiveRunID+"\x00"+folder.Folder], func(state job.State) bool {
+			step := currentStepState(state)
+			return step != workflow.Completed && step != workflow.Failed && step != workflow.Cancelled
+		}) {
 			stageTwoRemaining++
 		}
 	}

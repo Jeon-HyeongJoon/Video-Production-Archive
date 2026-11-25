@@ -65,11 +65,23 @@ func TestArchiveRunRecallQueuesOneSystemTurnPerTriggerWhileHostIsOffline(t *test
 	}{
 		{state: "STAGE_ONE_RUNNING", holds: 2},
 		{state: "TRANSCRIPTION_READY", holds: 2},
+		{state: "STAGE_TWO_RUNNING", holds: 2},
 		{state: "COMPLETED", holds: 2},
 	} {
 		for attempt := 0; attempt < 2; attempt++ {
 			if err := service.RecallArchiveRunProjection(ctx, "ARCHIVE-RUN-1", 1, projection.state, projection.holds); err != nil {
 				t.Fatalf("projection recall failed: state=%s attempt=%d err=%v", projection.state, attempt, err)
+			}
+		}
+		if projection.state == "STAGE_TWO_RUNNING" {
+			pending, err := store.ListTurns(ctx, "SESSION-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, record := range pending {
+				if record.Turn.WorkContext != nil && record.Turn.WorkContext.Trigger == archivistruntime.WorkArchiveRunComplete {
+					t.Fatalf("full completion was recalled while transcription was publishing: %+v", record.Turn.WorkContext)
+				}
 			}
 		}
 	}

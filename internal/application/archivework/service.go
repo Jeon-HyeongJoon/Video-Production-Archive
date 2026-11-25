@@ -731,7 +731,7 @@ func summarizeState(children []ChildJob, drive archiveintakeworkspace.DriveView,
 			state = candidate
 		}
 	}
-	if current && (drive.HoldCount > 0 || driveNeedsReview(drive)) {
+	if state == StateAttention || (current && (drive.HoldCount > 0 || driveNeedsReview(drive))) {
 		return StateAttention
 	}
 	if cancelled {
@@ -742,7 +742,7 @@ func summarizeState(children []ChildJob, drive archiveintakeworkspace.DriveView,
 	}
 	if current {
 		if drive.ArchiveRunState == "COMPLETED" {
-			return StateCompleted
+			return state
 		}
 		if drive.ArchiveRunState == "STAGE_ONE_RUNNING" || drive.ArchiveRunState == "TRANSCRIPTION_READY" || drive.ArchiveRunState == "STAGE_TWO_RUNNING" {
 			return StateActive

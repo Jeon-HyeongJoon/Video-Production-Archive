@@ -63,6 +63,27 @@ func TestArchiveWorkGroupsFixedFolderJobsUnderOneArchiveRunAndKeepsStandaloneJob
 		detail.Children[0].Role != ChildInspection || detail.Children[1].Role != ChildFolder || detail.Children[1].Folder != "event-a" {
 		t.Fatalf("ArchiveRun did not retain its fixed scope and child Jobs: %+v", detail)
 	}
+	t.Run("phase completion cannot hide an unresolved child", func(t *testing.T) {
+		drives.views[0].HoldCount = 0
+		drives.views[0].ArchiveRunState = "COMPLETED"
+		for _, tc := range []struct {
+			step workflow.StepState
+			wait vocabulary.WaitReason
+			want State
+		}{
+			{workflow.Failed, "", StateFailed}, {workflow.Waiting, vocabulary.WaitApproval, StateAttention},
+			{workflow.Running, "", StateActive}, {workflow.Queued, "", StateQueued},
+			{workflow.Cancelled, "", StateCancelled}, {workflow.Completed, "", StateCompleted},
+		} {
+			folder.Steps[0].Workflow.State, folder.Steps[0].Workflow.WaitReason = tc.step, tc.wait
+			ledger.snapshots[2] = snapshotOf(t, folder.ID, folder.Revision, folder)
+			jobs.summaries[1].StepState, jobs.summaries[1].WaitReason = tc.step, tc.wait
+			got, err := service.Detail(context.Background(), run.ID)
+			if err != nil || got.Summary.State != tc.want {
+				t.Errorf("child %s/%s: got %s want %s, err=%v", tc.step, tc.wait, got.Summary.State, tc.want, err)
+			}
+		}
+	})
 }
 
 // Requirement: DSH-036
