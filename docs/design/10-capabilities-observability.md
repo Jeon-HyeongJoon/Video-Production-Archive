@@ -76,7 +76,7 @@ Domain Event는 업무 상태 변경 사실이고, progress·metric·process log
 
 `WorkDiagnostic`은 읽기 모델이며 StepState·WaitReason·ExecutionLease·ResourceReservation을 고치지 않는다. Worker heartbeat 만료, 실행 리스 누락·만료, 저장된 WAITING·FAILED, 새 progress 증적이 없는 장시간 RUNNING과 Control 예약·Worker 관측 load 불일치를 구조화된 진단 code와 다음 확인 방법으로 나타낸다. 장시간 STT는 청크 계획·시작·완료·실패와 원본 시간 범위를 `StepProgressEvidence`로 제공하므로 Archivist는 lease 생존과 실제 subprocess 전진을 구분한다. 원문 stdout·stderr, credential, 실행 인수와 절대경로는 진단 응답에 넣지 않는다. 작업 공간과 Archivist MCP에는 정규화 code·관측 시각·정제 summary·안전한 log reference만 제공한다. 인코더의 숫자 출력 위치 수집은 `OBS-011`이 소유한다. `WRK-017`
 
-작업 참조가 아직 없는 대화에서 전체 현황을 물을 때는 `SystemStatus` projection이 같은 WorkerCapacity·Archivist Host·관리 작업·WorkDiagnostic 읽기 모델을 조합한다. 이 projection은 Worker와 Host의 연결·최근 heartbeat, Worker의 예약 차감 자원과 추가 작업 가능 여부, 처리 중·시작 대기·직접 확인·실패·완료 작업 수를 반환한다. 아직 해결되지 않은 실패·직접 확인 작업과 진단상 보고가 필요한 처리 중 작업만 최근 순서로 최대 50건 포함하고, 처리된 과거 실패는 작업 공간과 같은 `replacement_work_id` 규칙으로 완료 이력에 센다. 각 문제는 정제된 진단과 증적 ID를 포함하지만 선택·WorkReference를 만들거나 업무 상태를 바꾸지 않는다. `MCP-012`
+작업 참조가 아직 없는 대화에서 전체 현황을 물을 때는 `SystemStatus` projection이 같은 WorkerCapacity·Archivist Host·관리 작업·WorkDiagnostic 읽기 모델을 조합한다. 이 projection은 Worker와 Host의 연결·최근 heartbeat, Worker의 예약 차감 자원과 추가 작업 가능 여부, 처리 중·시작 대기·직접 확인·실패·완료 작업 수를 반환한다. 아직 해결되지 않은 실패·직접 확인 작업과 진단상 보고가 필요한 처리 중 작업만 최근 순서로 최대 50건 포함하고, 처리된 과거 실패는 작업 공간과 같은 `replacement_work_id` 규칙으로 완료 이력에 센다. 사용자가 요청해 확인 처리한 실패는 실제 실패 이력과 보관 결과를 보존하고, 현재 미확인 실패 수에서 확인된 실패 수(`acknowledged_failures`)로 이동한다. 미해결 문제는 보관 결과 수를 포함하고, 확인 처리할 수 있는 실패는 현재 실패를 식별하는 `failure_review_token`을 제공한다. 각 문제는 정제된 진단과 증적 ID를 포함하지만 선택·WorkReference를 만들거나 업무 상태를 바꾸지 않는다. `MCP-012`
 
 Worker가 보고한 각 실패는 `StepFailureEvidence`로 Job 원장에 남으므로 진단은 현재 오류뿐 아니라 이전 retry의 실패 순서·operation·Worker·fencing token·원인 code·process exit code까지 원래 증적 ID로 제공한다. Archivist는 이 ID가 붙은 항목만 확인된 사실로 설명하고, 기록에 없는 원인은 가설로 남겨 다음 확인 방법을 함께 제안한다. MCP 경계는 같은 정제 함수를 한 번 더 적용해 원문 process 데이터나 경로가 Worker 입력에 섞여도 외부로 내보내지 않는다. `WRK-016`, `OBS-003`, `MCP-009`, `MCP-012`
 
@@ -143,7 +143,7 @@ artifacts/      manifest, checksum, 보고서 같은 작은 검증 산출물
 
 `make test-operational`은 임시 저장소와 SQLite를 사용해 원본 검사·역할 분류·HOLD·노이즈 후보의 근거와 담당자 선택·렌더 명세·마커·QC·음성 추출·전사 게시와 실패 근거·자막·목적지 대조·Archivist 조회와 복구의 대표 요구사항을 캐시 없이 실행한다. 목록은 [검증 도구](../../cmd/testevidence/operational.go)의 요구사항 ID로 관리하고 테스트 패키지와 함수는 카탈로그에서 읽는다. CI는 전체 실행의 같은 JSONL에서 누락·건너뜀·실패를 확인한다. 실환경 미디어 처리의 인수 근거는 Windows에서 `APP-005`와 `APP-007`로 별도 수집한다. `TST-002`
 
-전사 카탈로그 게시 중의 작업 상태와 게시 완료 시각은 `DSH-006`, `DSH-027`, `DSH-028`로 검증한다. Archivist가 고정된 실행의 합본과 녹화본을 각각의 패키지 ID와 영상 상대경로로 확인할 수 있는지는 `MCP-021`로 검증한다. 네 테스트 모두 이 경량 회귀 목록에 포함한다.
+전사 카탈로그 게시 중의 작업 상태와 게시 완료 시각은 `DSH-006`, `DSH-027`, `DSH-028`로 검증한다. Archivist가 고정된 실행의 합본과 녹화본을 각각의 패키지 ID와 영상 상대경로로 확인할 수 있는지는 `MCP-021`로 검증한다. 실패 작업의 목록과 알림, 확인 기록과 재전송, 전체 현황 및 사람이 요청한 Archivist 확인 처리는 각각 `DSH-037`, `DSH-057`, `MCP-012`, `MCP-022`로 검증한다. 이 테스트들은 경량 운영 회귀 목록에서 함께 실행한다.
 
 운영 Windows 장치·GPU·FFmpeg acceptance는 현재 CI 성공과 분리한다. 운영기기가 SSH로 제공되면 별도 승인된 acceptance job이 장비 식별자와 결과를 같은 증적 형식으로 남긴다.
 

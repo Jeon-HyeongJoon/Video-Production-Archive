@@ -373,7 +373,8 @@ func TestMCPReadsArchiveWideStatusWithoutSelectionAndKeepsEvidenceSanitized(t *t
 	status, err := systemstatus.New(
 		systemStatusWorks{
 			{WorkID: "RUN-ACTIVE", Revision: 2, Kind: archivework.ArchiveRunWork, State: archivework.StateActive, WorkerID: "worker-windows", LastEventAt: now.Add(-20 * time.Minute)},
-			{WorkID: "JOB-FAILED", Revision: 3, Kind: archivework.StandaloneJob, State: archivework.StateFailed, WorkerID: "worker-windows", LastEventAt: now.Add(-time.Hour)},
+			{WorkID: "JOB-FAILED", Revision: 3, Kind: archivework.StandaloneJob, State: archivework.StateFailed, WorkerID: "worker-windows", LastEventAt: now.Add(-time.Hour), FailureReviewToken: "review-current", ResultCount: 5},
+			{WorkID: "RUN-ACKNOWLEDGED", Revision: 1, Kind: archivework.ArchiveRunWork, State: archivework.StateFailed, FailureAcknowledged: true, ResultCount: 1, LastEventAt: now.Add(-time.Hour)},
 			{WorkID: "RUN-HOLD", Revision: 1, Kind: archivework.ArchiveRunWork, State: archivework.StateAttention, WorkerID: "worker-windows", HoldCount: 2, LastEventAt: now.Add(-30 * time.Minute)},
 			{WorkID: "RUN-DONE", Revision: 1, Kind: archivework.ArchiveRunWork, State: archivework.StateCompleted, LastEventAt: now.Add(-2 * time.Hour)},
 			{WorkID: "RUN-REPLACED", Revision: 1, Kind: archivework.ArchiveRunWork, State: archivework.StateFailed, ReplacementWorkID: "RUN-DONE", LastEventAt: now.Add(-3 * time.Hour)},
@@ -404,7 +405,8 @@ func TestMCPReadsArchiveWideStatusWithoutSelectionAndKeepsEvidenceSanitized(t *t
 	body := response.Body.String()
 	for _, expected := range []string{
 		`"worker_id":"worker-windows"`, `"archivist_host_id":"archivist-windows"`,
-		`"active":1`, `"attention":1`, `"failed":1`, `"completed":2`,
+		`"total":6`, `"active":1`, `"attention":1`, `"failed":1`, `"acknowledged_failures":1`, `"completed":2`,
+		`"failure_review_token":"review-current"`, `"result_count":5`,
 		`"completion_id":"COMPLETION-1"`, `"retrying":1`, `"failure_stage":"DISPATCH"`,
 		`"work_id":"RUN-ACTIVE"`, `"work_id":"JOB-FAILED"`, `"work_id":"RUN-HOLD"`,
 		`"evidence_id":"EVD-LEASE-EXPIRED"`, `"evidence_id":"EVD-WORKER-FAILED"`,
@@ -413,7 +415,7 @@ func TestMCPReadsArchiveWideStatusWithoutSelectionAndKeepsEvidenceSanitized(t *t
 			t.Fatalf("archive-wide status is incomplete, missing %s: %d %s", expected, response.Code, body)
 		}
 	}
-	for _, forbidden := range []string{`C:\private`, "token-secret", "credential", "password"} {
+	for _, forbidden := range []string{`C:\private`, "token-secret", "credential", "password", "run-acknowledged", "run-replaced"} {
 		if strings.Contains(strings.ToLower(body), strings.ToLower(forbidden)) {
 			t.Fatalf("system status exposed private process data: %s", body)
 		}

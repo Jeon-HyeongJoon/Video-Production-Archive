@@ -362,26 +362,27 @@ type jobDetailView struct {
 }
 
 type workSummaryView struct {
-	CompletedJobs     int                            `json:"completed_jobs"`
-	EffectiveJobs     int                            `json:"effective_jobs"`
-	Items             *archiveworkspace.ItemProgress `json:"items,omitempty"`
-	WorkID            string                         `json:"work_id"`
-	Kind              string                         `json:"kind"`
-	State             string                         `json:"state"`
-	CreatedAt         time.Time                      `json:"created_at"`
-	LastEventAt       time.Time                      `json:"last_event_at"`
-	WorkerID          string                         `json:"worker_id,omitempty"`
-	SourceVolumeID    string                         `json:"source_volume_id,omitempty"`
-	SourceStorageID   string                         `json:"source_storage_id,omitempty"`
-	ArchiveStorageID  string                         `json:"archive_storage_id,omitempty"`
-	FolderCount       int                            `json:"folder_count"`
-	VideoCount        int                            `json:"video_count"`
-	HoldCount         int                            `json:"hold_count"`
-	ResultCount       int                            `json:"result_count"`
-	ChildJobCount     int                            `json:"child_job_count"`
-	Progress          float64                        `json:"progress"`
-	Title             string                         `json:"title,omitempty"`
-	ReplacementWorkID string                         `json:"replacement_work_id,omitempty"`
+	CompletedJobs       int                            `json:"completed_jobs"`
+	EffectiveJobs       int                            `json:"effective_jobs"`
+	Items               *archiveworkspace.ItemProgress `json:"items,omitempty"`
+	WorkID              string                         `json:"work_id"`
+	Kind                string                         `json:"kind"`
+	State               string                         `json:"state"`
+	CreatedAt           time.Time                      `json:"created_at"`
+	LastEventAt         time.Time                      `json:"last_event_at"`
+	WorkerID            string                         `json:"worker_id,omitempty"`
+	SourceVolumeID      string                         `json:"source_volume_id,omitempty"`
+	SourceStorageID     string                         `json:"source_storage_id,omitempty"`
+	ArchiveStorageID    string                         `json:"archive_storage_id,omitempty"`
+	FolderCount         int                            `json:"folder_count"`
+	VideoCount          int                            `json:"video_count"`
+	HoldCount           int                            `json:"hold_count"`
+	ResultCount         int                            `json:"result_count"`
+	ChildJobCount       int                            `json:"child_job_count"`
+	Progress            float64                        `json:"progress"`
+	Title               string                         `json:"title,omitempty"`
+	ReplacementWorkID   string                         `json:"replacement_work_id,omitempty"`
+	FailureAcknowledged bool                           `json:"failure_acknowledged,omitempty"`
 }
 
 type workChildJobView struct {
@@ -454,7 +455,8 @@ func projectWorkSummary(value archivework.Summary) workSummaryView {
 		SourceStorageID: value.SourceStorageID, ArchiveStorageID: value.ArchiveStorageID,
 		FolderCount: value.FolderCount, VideoCount: value.VideoCount, HoldCount: value.HoldCount,
 		ResultCount: value.ResultCount, ChildJobCount: value.ChildJobCount, Progress: value.Progress, Title: value.Title,
-		ReplacementWorkID: value.ReplacementWorkID,
+		ReplacementWorkID:   value.ReplacementWorkID,
+		FailureAcknowledged: value.FailureAcknowledged,
 	}
 }
 

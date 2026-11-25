@@ -64,24 +64,27 @@ type ArchivistHostSnapshot struct {
 }
 
 type WorkCounts struct {
-	Total     int `json:"total"`
-	Active    int `json:"active"`
-	Queued    int `json:"queued"`
-	Attention int `json:"attention"`
-	Failed    int `json:"failed"`
-	Completed int `json:"completed"`
-	Cancelled int `json:"cancelled"`
+	Total                int `json:"total"`
+	Active               int `json:"active"`
+	Queued               int `json:"queued"`
+	Attention            int `json:"attention"`
+	Failed               int `json:"failed"`
+	AcknowledgedFailures int `json:"acknowledged_failures"`
+	Completed            int `json:"completed"`
+	Cancelled            int `json:"cancelled"`
 }
 
 type OpenIssue struct {
-	WorkKind    archivistruntime.WorkKind `json:"work_kind"`
-	WorkID      string                    `json:"work_id"`
-	Revision    uint64                    `json:"revision"`
-	State       archivework.State         `json:"state"`
-	WorkerID    string                    `json:"worker_id,omitempty"`
-	HoldCount   int                       `json:"hold_count"`
-	LastEventAt time.Time                 `json:"last_event_at"`
-	Diagnostic  *workdiagnostics.Snapshot `json:"diagnostic,omitempty"`
+	WorkKind           archivistruntime.WorkKind `json:"work_kind"`
+	WorkID             string                    `json:"work_id"`
+	Revision           uint64                    `json:"revision"`
+	State              archivework.State         `json:"state"`
+	WorkerID           string                    `json:"worker_id,omitempty"`
+	HoldCount          int                       `json:"hold_count"`
+	ResultCount        int                       `json:"result_count"`
+	FailureReviewToken string                    `json:"failure_review_token,omitempty"`
+	LastEventAt        time.Time                 `json:"last_event_at"`
+	Diagnostic         *workdiagnostics.Snapshot `json:"diagnostic,omitempty"`
 }
 
 type CompletionDelivery struct {
@@ -194,6 +197,11 @@ func (service *Service) Snapshot(ctx context.Context) (Snapshot, error) {
 	})
 	for _, work := range works {
 		state := effectiveState(work)
+		if state == archivework.StateFailed && work.FailureAcknowledged {
+			result.WorkCounts.Total++
+			result.WorkCounts.AcknowledgedFailures++
+			continue
+		}
 		incrementCount(&result.WorkCounts, state)
 		if work.ReplacementWorkID != "" || state == archivework.StateCompleted || state == archivework.StateCancelled {
 			continue
@@ -213,6 +221,7 @@ func (service *Service) Snapshot(ctx context.Context) (Snapshot, error) {
 		issue := OpenIssue{
 			WorkKind: reference.Kind, WorkID: work.WorkID, Revision: reference.Revision, State: state,
 			WorkerID: work.WorkerID, HoldCount: work.HoldCount, LastEventAt: work.LastEventAt,
+			ResultCount: work.ResultCount, FailureReviewToken: work.FailureReviewToken,
 		}
 		if diagnosticErr == nil {
 			sanitized := workdiagnostics.Sanitize(diagnostic)
