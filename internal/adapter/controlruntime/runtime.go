@@ -221,7 +221,7 @@ func OpenWithDependencies(ctx context.Context, configuration bootconfig.Configur
 		return fail(err)
 	}
 	runtime.archiveIntakeWorkspace = archiveIntakeWorkspace
-	workQueries, err := archivework.New(commandStore, queries, archiveIntakeWorkspace)
+	workQueries, err := archivework.NewWithFailureAcknowledgments(commandStore, queries, archiveIntakeWorkspace, dependencies.Now)
 	if err != nil {
 		return fail(err)
 	}

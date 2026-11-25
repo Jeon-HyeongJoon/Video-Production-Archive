@@ -74,10 +74,13 @@ func cloneSnapshot(snapshot Snapshot) Snapshot {
 // Change is staged by a Handler. The Store applies it only together with its
 // command record, events and idempotency receipt.
 type Change struct {
-	Revision uint64
-	State    json.RawMessage
-	Value    any
-	Events   []Event
+	// ObservedRevisions pins the other aggregates whose state is the basis
+	// for this change. The Store compares them in the committing transaction.
+	ObservedRevisions map[string]uint64
+	Revision          uint64
+	State             json.RawMessage
+	Value             any
+	Events            []Event
 }
 
 type Result struct {
@@ -147,12 +150,13 @@ type Receipt struct {
 }
 
 type Commit struct {
-	ExpectedRevision *uint64
-	CreateTarget     bool
-	NextState        *Snapshot
-	Record           CommandRecord
-	Events           []Event
-	Receipt          *Receipt
+	ObservedRevisions map[string]uint64
+	ExpectedRevision  *uint64
+	CreateTarget      bool
+	NextState         *Snapshot
+	Record            CommandRecord
+	Events            []Event
+	Receipt           *Receipt
 }
 
 type DispatchCommit struct {
@@ -358,6 +362,11 @@ func (store *MemoryStore) commitLocked(key string, commit Commit) error {
 	if err := validateCommit(key, commit); err != nil {
 		return err
 	}
+	for id, revision := range commit.ObservedRevisions {
+		if state, ok := store.states[id]; !ok || state.Revision != revision {
+			return ErrRevisionConflict
+		}
+	}
 	if commit.NextState != nil {
 		current, ok := store.states[commit.NextState.TargetID]
 		if commit.CreateTarget && ok {
@@ -468,7 +477,7 @@ func (executor *Executor) Execute(envelope Envelope) (Result, error) {
 	if err := envelope.Validate(); err != nil {
 		return Result{}, executor.recordRejection(envelope, err, nil)
 	}
-	digest, err := commandDigest(envelope)
+	digest, err := envelope.Digest()
 	if err != nil {
 		return Result{}, executor.recordRejection(envelope, fmt.Errorf("digest command: %w", err), nil)
 	}
@@ -551,12 +560,13 @@ func (executor *Executor) Execute(envelope Envelope) (Result, error) {
 	next := Snapshot{TargetID: envelope.TargetID, Revision: change.Revision, State: append(json.RawMessage(nil), change.State...)}
 	expected := envelope.ExpectedRevision
 	commit := Commit{
-		ExpectedRevision: &expected,
-		CreateTarget:     creating,
-		NextState:        &next,
-		Record:           CommandRecord{Envelope: envelope, Accepted: true},
-		Events:           result.Events,
-		Receipt:          &Receipt{Digest: digest, Result: result},
+		ObservedRevisions: change.ObservedRevisions,
+		ExpectedRevision:  &expected,
+		CreateTarget:      creating,
+		NextState:         &next,
+		Record:            CommandRecord{Envelope: envelope, Accepted: true},
+		Events:            result.Events,
+		Receipt:           &Receipt{Digest: digest, Result: result},
 	}
 	if err := executor.store.Commit(envelope.IdempotencyKey, commit); err != nil {
 		return Result{}, err
@@ -586,7 +596,8 @@ func enrichEvents(envelope Envelope, afterRevision uint64, source []Event) []Eve
 	return events
 }
 
-func commandDigest(envelope Envelope) (string, error) {
+// Digest identifies the business request stored in an idempotency receipt.
+func (envelope Envelope) Digest() (string, error) {
 	identity := struct {
 		CommandType      string         `json:"command_type"`
 		Actor            Actor          `json:"actor"`

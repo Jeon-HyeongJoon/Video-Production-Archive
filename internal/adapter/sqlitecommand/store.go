@@ -481,7 +481,16 @@ func (store *Store) CommitDispatch(idempotencyKey string, commit command.Dispatc
 }
 
 func applyCommit(tx *sql.Tx, idempotencyKey string, commit command.Commit) error {
-
+	for id, revision := range commit.ObservedRevisions {
+		var current uint64
+		err := tx.QueryRow("SELECT revision FROM aggregate_states WHERE target_id = ?", id).Scan(&current)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && current != revision) {
+			return command.ErrRevisionConflict
+		}
+		if err != nil {
+			return err
+		}
+	}
 	if commit.NextState != nil {
 		if commit.ExpectedRevision == nil {
 			return command.ErrInvalidChange

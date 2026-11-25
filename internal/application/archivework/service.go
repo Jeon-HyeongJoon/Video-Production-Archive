@@ -80,7 +80,9 @@ type Summary struct {
 	// ReplacementWorkID is the next ArchiveRun that took over every failed
 	// folder of this run. The failed outcome remains historical truth, while
 	// this reference says there is no longer an unresolved handoff action.
-	ReplacementWorkID string
+	ReplacementWorkID   string
+	FailureReviewToken  string
+	FailureAcknowledged bool
 }
 
 type ChildJob struct {
@@ -106,6 +108,7 @@ type View struct {
 	Children      []ChildJob
 	CompletedWork []archiveintakeworkspace.CompletedWorkView
 	Failures      []Failure
+	review        failureReview
 }
 
 // VideoInfo is the persisted, observed source-video information for one Job.
@@ -151,16 +154,33 @@ type DriveReader interface {
 }
 
 type Service struct {
-	ledger SnapshotReader
-	jobs   JobReader
-	drives DriveReader
+	ledger   SnapshotReader
+	jobs     JobReader
+	drives   DriveReader
+	commands command.Store
+	now      func() time.Time
 }
 
 func New(ledger SnapshotReader, jobs JobReader, drives DriveReader) (*Service, error) {
 	if ledger == nil || jobs == nil || drives == nil {
 		return nil, ErrInvalidService
 	}
-	return &Service{ledger: ledger, jobs: jobs, drives: drives}, nil
+	commands, _ := ledger.(command.Store)
+	return &Service{ledger: ledger, jobs: jobs, drives: drives, commands: commands, now: time.Now}, nil
+}
+
+// NewWithFailureAcknowledgments uses the same authoritative ledger for the
+// work projection and the review commands issued against that projection.
+func NewWithFailureAcknowledgments(ledger interface {
+	SnapshotReader
+	command.Store
+}, jobs JobReader, drives DriveReader, now func() time.Time) (*Service, error) {
+	service, err := New(ledger, jobs, drives)
+	if err != nil || now == nil {
+		return nil, ErrInvalidService
+	}
+	service.now = now
+	return service, nil
 }
 
 func (service *Service) Inbox(ctx context.Context) ([]Summary, error) {
@@ -392,9 +412,16 @@ func (service *Service) project(ctx context.Context) ([]View, error) {
 		}
 	}
 	runs := make(map[string]archiverun.State)
+	failedJobs := make(map[string]reviewedFailure)
+	acknowledged := make(map[string]bool)
 	jobsByRun := make(map[string][]ChildJob)
 	ownedJobs := make(map[string]bool)
 	for _, snapshot := range snapshots {
+		if strings.HasPrefix(snapshot.TargetID, failureReviewPrefix) {
+			if ack, valid := readAcknowledgment(snapshot); valid {
+				acknowledged[ack.ReviewToken] = true
+			}
+		}
 		if run, decodeErr := archiverun.Decode(snapshot); decodeErr == nil {
 			runs[run.ID] = run
 		}
@@ -403,6 +430,11 @@ func (service *Service) project(ctx context.Context) ([]View, error) {
 		state, decodeErr := job.Decode(snapshot)
 		if decodeErr != nil {
 			continue
+		}
+		if summary, exists := summaryByJob[state.ID]; exists && stateFromJob(summary) == StateFailed {
+			if failure, matches := currentReviewFailure(state, summary); matches {
+				failedJobs[state.ID] = failure
+			}
 		}
 		runID := jobArchiveRunID(state)
 		if runID == "" {
@@ -461,6 +493,9 @@ func (service *Service) project(ctx context.Context) ([]View, error) {
 		})
 	}
 	markReplacementRuns(result)
+	for i := range result {
+		result[i].projectFailureReview(failedJobs, acknowledged)
+	}
 	sort.SliceStable(result, func(i, j int) bool {
 		left, right := stateRank(result[i].Summary.State), stateRank(result[j].Summary.State)
 		if left != right {
