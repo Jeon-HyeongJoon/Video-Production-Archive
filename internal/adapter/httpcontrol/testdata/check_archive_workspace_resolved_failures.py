@@ -90,6 +90,14 @@ def check(page, base):
     project(page, "jobs", jobs)
     project(page, f"work/{CURRENT}", run_detail)
     project(page, f"jobs/{JOB}", job_detail)
+    def replaced_detail(route):
+        route.fulfill(json={"data": {"summary": {"work_id": RESOLVED, "kind": "ARCHIVE_RUN", "state": "FAILED",
+                                                "replacement_work_id": "ARCHIVE-RUN-2", "source_volume_id": "VOLUME-2"},
+                                     "folder_ids": ["previous"], "children": [], "completed_work": [],
+                                     "failures": [{"job_id": "previous-job", "folder": "previous",
+                                                   "step_id": "render", "error_class": "RENDER_FAILED"}]}})
+
+    page.route("**/api/v1/work/" + RESOLVED, replaced_detail)
     page.goto(base + "/#/jobs", wait_until="networkidle")
 
     expect(row(page, "attention-jobs", CURRENT).locator(".job-state")).to_have_text("실패 · 2 폴더")
@@ -140,7 +148,15 @@ def check(page, base):
 
     expect(page.locator("#completed-jobs")).to_have_attribute("aria-label", "작업 이력")
     page.locator("#completed-jobs .lane-toggle").click()
-    expect(row(page, "completed-jobs", RESOLVED).locator(".job-state")).to_have_text("새 작업으로 넘김")
+    handed_off = row(page, "completed-jobs", RESOLVED)
+    expect(handed_off.locator(".job-state")).to_have_text("실패 · 새 작업으로 넘김")
+    expect(handed_off.locator(".state .sicon").first).to_have_attribute("data-kind", "fault")
+    handed_off.click()
+    handed_off.locator("..").get_by_role("link", name="작업 보기").click()
+    expect(page.locator('#run-summary [data-fact="state"]')).to_have_text("실패 · 새 작업으로 넘김")
+    expect(page.locator('#run-summary [data-fact="state"] .sicon')).to_have_attribute("data-kind", "fault")
+    expect(page.locator("#run-failures").get_by_role("link", name="새 작업으로 넘김")).to_have_attribute("href", "#/runs/ARCHIVE-RUN-2")
+    page.goto(base + "/#/jobs", wait_until="networkidle")
     open_history(page, CURRENT)
     expect(page).to_have_url(base + f"/#/runs/{CURRENT}")
     expect(page.locator('#run-summary [data-fact="state"]')).to_have_text("실패 확인됨")

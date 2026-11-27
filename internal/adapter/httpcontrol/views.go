@@ -362,6 +362,7 @@ type jobDetailView struct {
 }
 
 type workSummaryView struct {
+	TranscriptReview    bool                           `json:"transcript_review_recommended,omitempty"`
 	CompletedJobs       int                            `json:"completed_jobs"`
 	EffectiveJobs       int                            `json:"effective_jobs"`
 	Items               *archiveworkspace.ItemProgress `json:"items,omitempty"`
@@ -386,9 +387,10 @@ type workSummaryView struct {
 }
 
 type workChildJobView struct {
-	Role   string         `json:"role"`
-	Folder string         `json:"folder,omitempty"`
-	Job    jobSummaryView `json:"job"`
+	TranscriptReviews []transcriptQualityView `json:"transcript_reviews,omitempty"`
+	Role              string                  `json:"role"`
+	Folder            string                  `json:"folder,omitempty"`
+	Job               jobSummaryView          `json:"job"`
 }
 
 type workDetailView struct {
@@ -400,6 +402,7 @@ type workDetailView struct {
 }
 
 type workFailureView struct {
+	CauseCode    string `json:"cause_code,omitempty"`
 	JobID        string `json:"job_id"`
 	Folder       string `json:"folder,omitempty"`
 	StepID       string `json:"step_id"`
@@ -455,6 +458,7 @@ func projectWorkSummary(value archivework.Summary) workSummaryView {
 		SourceStorageID: value.SourceStorageID, ArchiveStorageID: value.ArchiveStorageID,
 		FolderCount: value.FolderCount, VideoCount: value.VideoCount, HoldCount: value.HoldCount,
 		ResultCount: value.ResultCount, ChildJobCount: value.ChildJobCount, Progress: value.Progress, Title: value.Title,
+		TranscriptReview:    value.TranscriptReview,
 		ReplacementWorkID:   value.ReplacementWorkID,
 		FailureAcknowledged: value.FailureAcknowledged,
 	}
@@ -467,7 +471,7 @@ func projectStandaloneWork(value archiveworkspace.JobSummary) workSummaryView {
 func projectWorkDetail(value archivework.View) workDetailView {
 	result := workDetailView{Summary: projectWorkSummary(value.Summary), FolderIDs: append([]string(nil), value.FolderIDs...)}
 	for _, child := range value.Children {
-		result.Children = append(result.Children, workChildJobView{Role: string(child.Role), Folder: child.Folder, Job: projectJobSummary(child.Job)})
+		result.Children = append(result.Children, workChildJobView{Role: string(child.Role), Folder: child.Folder, Job: projectJobSummary(child.Job), TranscriptReviews: projectTranscriptQualities(child.TranscriptReviews)})
 	}
 	for _, completed := range value.CompletedWork {
 		result.CompletedWork = append(result.CompletedWork, driveCompletedWorkView{
@@ -483,7 +487,7 @@ func projectWorkDetail(value archivework.View) workDetailView {
 	for _, failure := range value.Failures {
 		result.Failures = append(result.Failures, workFailureView{
 			JobID: failure.JobID, Folder: failure.Folder, StepID: failure.StepID,
-			ErrorClass: failure.ErrorClass, LogReference: failure.LogReference,
+			ErrorClass: failure.ErrorClass, LogReference: failure.LogReference, CauseCode: failure.CauseCode,
 		})
 	}
 	return result

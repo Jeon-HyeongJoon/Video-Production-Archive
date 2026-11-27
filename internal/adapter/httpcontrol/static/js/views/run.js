@@ -12,7 +12,7 @@ import {
 import { DiagnoseFailure } from "../agent.js";
 import { route } from "../router.js";
 import { StatusIcon, Glyph, GLYPH, Chevron, Swap, Meter, Fold, Presence, Crumbs, Fact, Empty, Skeleton, useLinger } from "../ui.js";
-import { DriveOverview, Problems, RedoFolder, StatusLine, titleShared, useOpenProblem } from "./drive.js";
+import { DriveOverview, Problems, RedoFolder, TranscriptQuality, StatusLine, titleShared, useOpenProblem } from "./drive.js";
 import { MediaTable } from "./job.js";
 
 const ROLE = { INSPECTION: "원본 확인", FOLDER: "폴더 처리", TRANSCRIPTION: "자막·텍스트" };
@@ -60,12 +60,24 @@ function FailureHistory({ failures, summary, current, currentFailures }) {
     </div>
     <div class="card-list">
       ${failures.map((failure) => html`<div class="failure-item" key=${failure.job_id}><a class="problem-panel failure-record" data-signal="fault" href=${`#/jobs/${encodeURIComponent(failure.job_id)}`}>
-        <span class="problem-head"><${StatusIcon} kind="fault" /><span class="problem-line"><b>${failure.folder || "원본 검사"}</b><span>${label("stage", failure.step_id)} · ${failure.error_class || "처리 실패"}</span></span><span class="token">실패</span><${Glyph} d=${GLYPH.next} /></span>
+        <span class="problem-head"><${StatusIcon} kind="fault" /><span class="problem-line"><b>${failure.folder || "원본 검사"}</b><span>${label("stage", failure.step_id)} · ${failure.cause_code === "WHISPER_OUTPUT_INVALID" ? "전사 결과 검증 실패 · " : ""}${failure.error_class || "처리 실패"}${failure.cause_code && failure.cause_code !== failure.error_class ? ` · ${failure.cause_code}` : ""}</span></span><span class="token">실패</span><${Glyph} d=${GLYPH.next} /></span>
       </a><div class="failure-actions"><${DiagnoseFailure} jobID=${failure.job_id} stepID=${failure.step_id} />
         ${currentFailures.has(failure) && html`<${RedoFolder} drive=${current} folder=${failure.folder} />`}
         ${failure.log_reference && html`<details class="evidence-fold"><summary>로그 참조</summary><code class="failure-reference">${failure.log_reference}</code></details>`}
       </div></div>`)}
     </div>
+  </section>`;
+}
+
+function HistoricalTranscriptReviews({ children }) {
+  const reviewed = children.filter((child) => child.transcript_reviews?.length);
+  if (!reviewed.length) return null;
+  return html`<section class="section" id="run-transcript-reviews" aria-label="자막·텍스트 확인 권장">
+    <h2 class="section-title">자막·텍스트 확인 권장</h2>
+    ${reviewed.map((child) => html`<details class="problem-panel" key=${child.job.job_id}>
+      <summary class="problem-head"><${StatusIcon} kind="decide" /><b>${child.folder || child.job.job_id}</b><span></span><${Chevron} /></summary>
+      <${TranscriptQuality} qualities=${child.transcript_reviews} />
+    </details>`)}
   </section>`;
 }
 
@@ -225,7 +237,8 @@ export function RunScreen({ id }) {
       : html`<${WorkOverview} key="overview" summary=${summary} trace=${trace} />`,
     html`<${StatusLine} key="status" />`,
     html`<${FailureHistory} key="failures" failures=${failures} summary=${summary} current=${current} currentFailures=${currentFailures} />`,
-    current ? html`<${Problems} key="problems" drive=${current} items=${problems} id="run-attention" />` : null,
+    current ? html`<${Problems} key="problems" drive=${current} items=${problems} id="run-attention" />`
+      : html`<${HistoricalTranscriptReviews} key="transcript-reviews" children=${children} />`,
     holdLink ? html`<section key="holds" class="section" id="run-attention" aria-label="직접 확인할 항목">
       <h2 class="section-title">직접 확인할 항목${" "}<span class="num">1</span></h2>
       <a class="problem-panel attention-link" data-kind="hold" data-signal="decide" href=${`#/drives/${encodeURIComponent(summary.source_volume_id)}`}>

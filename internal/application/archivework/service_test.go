@@ -15,6 +15,7 @@ import (
 	"videoarchive/internal/core/execution"
 	"videoarchive/internal/core/job"
 	"videoarchive/internal/core/mediaanalysis"
+	"videoarchive/internal/core/transcription"
 	"videoarchive/internal/core/vocabulary"
 	"videoarchive/internal/core/workflow"
 )
@@ -100,16 +101,34 @@ func TestArchiveWorkMarksFailedRunHandledByEarliestReplacementScope(t *testing.T
 	replacementRun.ID, replacementRun.StartIdempotencyKey, replacementRun.CreatedAt = "ARCHIVE-RUN-REPLACEMENT", "replacement-run", now.Add(time.Hour)
 	laterRun := replacementRun
 	laterRun.ID, laterRun.StartIdempotencyKey, laterRun.CreatedAt = "ARCHIVE-RUN-LATER", "later-run", now.Add(2*time.Hour)
-	failed := linkedJob("JOB-FAILED", "archive-intake-as-is", "event-a", failedRun.ID, "event-a", workflow.Failed, now.Add(10*time.Minute))
+	failed := linkedJob("JOB-FAILED", "archive-transcription", "event-a", failedRun.ID, "event-a", workflow.Failed, now.Add(10*time.Minute))
 	completed := linkedJob("JOB-REPLACEMENT", "archive-intake-as-is", "event-a", replacementRun.ID, "event-a", workflow.Completed, now.Add(70*time.Minute))
 	later := linkedJob("JOB-LATER", "archive-intake-as-is", "event-a", laterRun.ID, "event-a", workflow.Completed, now.Add(130*time.Minute))
+	failed.CurrentStepID = "transcript"
+	failed.Steps[0].Workflow.ID, failed.Steps[0].Workflow.LastFencingToken = "transcript", 3
+	failed.Steps[0].ErrorClass = "STEP_EXECUTION_FAILED"
+	failed.Steps[0].FailureEvidence = []job.StepFailureEvidence{{
+		StepID: "transcript", ErrorClass: "STEP_EXECUTION_FAILED", CauseCode: "WHISPER_OUTPUT_INVALID", FencingToken: 3, ResultingState: workflow.Failed,
+	}}
+	completed.TemplateName, completed.CurrentStepID, completed.Steps[0].Workflow.ID = "archive-transcription", "transcript", "transcript"
+	completed.Steps[0].OutputRecord = &execution.StepOutputRecord{Outputs: []execution.StepOutput{
+		{ID: "TEXT-REVIEW", Kind: execution.OutputTranscript, TranscriptQuality: &transcription.QualityAssessment{
+			PolicyReference: "transcript-quality@v1", State: transcription.QualityReviewRecommended,
+			Reasons:        []transcription.QualityReason{transcription.QualityReasonSegmentTooLong},
+			DurationMillis: 182816, SegmentCount: 7, TextCharacterCount: 54,
+		}},
+		{ID: "TEXT-PASS", Kind: execution.OutputTranscript, TranscriptQuality: &transcription.QualityAssessment{
+			PolicyReference: "transcript-quality@v1", State: transcription.QualityPassed, DurationMillis: 15000, SegmentCount: 3, TextCharacterCount: 60,
+		}},
+		{ID: "TEXT-LEGACY", Kind: execution.OutputTranscript},
+	}}
 	snapshots := []command.Snapshot{
 		snapshotOf(t, failedRun.ID, failedRun.Revision, failedRun), snapshotOf(t, replacementRun.ID, replacementRun.Revision, replacementRun),
 		snapshotOf(t, laterRun.ID, laterRun.Revision, laterRun), snapshotOf(t, failed.ID, failed.Revision, failed),
 		snapshotOf(t, completed.ID, completed.Revision, completed), snapshotOf(t, later.ID, later.Revision, later),
 	}
 	jobs := fixedJobs{summaries: []archiveworkspace.JobSummary{
-		{JobID: failed.ID, Revision: 1, TemplateName: failed.TemplateName, TargetTitle: failed.TargetTitle, CurrentStepID: "organize", StepState: workflow.Failed, ErrorClass: "STEP_EXECUTION_FAILED", LogReference: "worker://operation-failed", LastEventAt: now.Add(10 * time.Minute)},
+		{JobID: failed.ID, Revision: 1, TemplateName: failed.TemplateName, TargetTitle: failed.TargetTitle, CurrentStepID: "transcript", StepState: workflow.Failed, ErrorClass: "STEP_EXECUTION_FAILED", LogReference: "worker://operation-failed", LastEventAt: now.Add(10 * time.Minute)},
 		summaryOf(completed, workflow.Completed, 1), summaryOf(later, workflow.Completed, 1),
 	}}
 	service, err := New(fixedSnapshots{snapshots: snapshots}, jobs, fixedDrives{})
@@ -134,9 +153,29 @@ func TestArchiveWorkMarksFailedRunHandledByEarliestReplacementScope(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(detail.Failures) != 1 || detail.Failures[0].Folder != "event-a" || detail.Failures[0].StepID != "organize" ||
-		detail.Failures[0].ErrorClass != "STEP_EXECUTION_FAILED" || detail.Failures[0].LogReference != "worker://operation-failed" {
+	if len(detail.Failures) != 1 || detail.Failures[0].Folder != "event-a" || detail.Failures[0].StepID != "transcript" ||
+		detail.Failures[0].CauseCode != "WHISPER_OUTPUT_INVALID" || detail.Failures[0].ErrorClass != "STEP_EXECUTION_FAILED" || detail.Failures[0].LogReference != "worker://operation-failed" {
 		t.Fatalf("parent work lost structured child failure evidence: %+v", detail.Failures)
+	}
+	for _, id := range []string{replacementRun.ID, laterRun.ID} {
+		view, err := service.Detail(context.Background(), id)
+		if err != nil || view.Summary.State != StateCompleted || view.Summary.Progress != 1 || len(view.Children) != 1 {
+			t.Fatalf("completed handoff work %s: %+v, %v", id, view, err)
+		}
+		reviews := view.Children[0].TranscriptReviews
+		if id == replacementRun.ID {
+			if !view.Summary.TranscriptReview || len(reviews) != 1 || reviews[0].TranscriptID != "TEXT-REVIEW" || reviews[0].SegmentCount != 7 {
+				t.Fatalf("lost or misattributed stored historical review: %+v", view)
+			}
+		} else if view.Summary.TranscriptReview || len(reviews) > 0 {
+			t.Fatalf("later run inherited a recommendation from its predecessor: %+v", view)
+		}
+	}
+	failed.Steps[0].Workflow.LastFencingToken++
+	snapshots[3] = snapshotOf(t, failed.ID, failed.Revision, failed)
+	detail, err = service.Detail(context.Background(), failedRun.ID)
+	if err != nil || len(detail.Failures) != 1 || detail.Failures[0].CauseCode != "" {
+		t.Fatalf("previous attempt supplied a cause for the terminal failure: %+v, %v", detail.Failures, err)
 	}
 }
 

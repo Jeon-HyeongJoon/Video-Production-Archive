@@ -96,9 +96,10 @@ function WorkBlock({ work, meter, compact }) {
       <span class="job-name">
         <b class=${isShared ? "shared" : null}>${workTitle(work)}</b>
         <small class="work-scope">${run ? (compact ? shortScope : scope) : `템플릿 작업 · ${label("template", job?.template_name)}`} ${(!compact || open) && html`<i class="faint-id">${work.work_id}</i>`}</small>
+        ${work.transcript_review_recommended && html`<small>자막·텍스트 확인 권장</small>`}
         ${meter && (work.items || work.effective_jobs) ? html`<small class="item-progress">${[work.effective_jobs && `하위 작업 ${work.completed_jobs || 0}/${work.effective_jobs}개 완료`, itemProgressText(work.items)].filter(Boolean).join(" · ")}</small>` : null}
       </span>
-      <span class="state"><${StatusIcon} kind=${workKind(work)} /><${Swap} cls="job-state" text=${compact && work.state === "FAILED" && issues.fault > 1 ? `실패 · ${issues.fault} 폴더` : workText(work)} />${run ? html`<${IssueTags} fault=${compact && work.state === "FAILED" ? 0 : issues.fault} decide=${issues.decide} cls="row-issue" />` : null}</span>
+      <span class="state"><${StatusIcon} kind=${workKind(work)} /><${Swap} cls="job-state" text=${compact && workLane(work) === "fault" && issues.fault > 1 ? `실패 · ${issues.fault} 폴더` : workText(work)} />${run ? html`<${IssueTags} fault=${compact && work.state === "FAILED" ? 0 : issues.fault} decide=${issues.decide} cls="row-issue" />` : null}</span>
       <span class="job-progress">${meter ? html`<${Meter} value=${work.progress || 0} label=${`진행 ${pct}%`} />` : null}</span>
       <span class="job-time" title=${shortTime(work.created_at)}>${dayTime(work.created_at)}</span>
       <${Chevron} />

@@ -20,6 +20,7 @@ import (
 	"videoarchive/internal/core/job"
 	"videoarchive/internal/core/organization"
 	"videoarchive/internal/core/pipeline"
+	"videoarchive/internal/core/transcription"
 	"videoarchive/internal/core/vocabulary"
 	"videoarchive/internal/core/workflow"
 )
@@ -57,6 +58,7 @@ const (
 )
 
 type Summary struct {
+	TranscriptReview bool
 	Items            *archiveworkspace.ItemProgress
 	CompletedJobs    int
 	EffectiveJobs    int
@@ -86,15 +88,18 @@ type Summary struct {
 }
 
 type ChildJob struct {
-	Role   ChildRole
-	Folder string
-	Job    archiveworkspace.JobSummary
+	TranscriptReviews []archiveintakeworkspace.TranscriptQualityView
+	failureCause      string
+	Role              ChildRole
+	Folder            string
+	Job               archiveworkspace.JobSummary
 }
 
 // Failure is the parent-level failure evidence for one child Job. It keeps
 // the structured class and safe log reference already stored on the Job; it
 // never copies raw process output into the work projection.
 type Failure struct {
+	CauseCode    string
 	JobID        string
 	Folder       string
 	StepID       string
@@ -460,9 +465,16 @@ func (service *Service) project(ctx context.Context) ([]View, error) {
 			continue
 		}
 		ownedJobs[state.ID] = true
-		jobsByRun[runID] = append(jobsByRun[runID], ChildJob{
-			Role: childRole(state.TemplateName), Folder: childFolder(state), Job: summary,
-		})
+		child := ChildJob{Role: childRole(state.TemplateName), Folder: childFolder(state), Job: summary}
+		if child.Role == ChildTranscription {
+			for _, quality := range archiveintakeworkspace.TranscriptQualities(state) {
+				if quality.State == transcription.QualityReviewRecommended {
+					child.TranscriptReviews = append(child.TranscriptReviews, quality)
+				}
+			}
+		}
+		child.failureCause = terminalCause(state, summary)
+		jobsByRun[runID] = append(jobsByRun[runID], child)
 	}
 
 	result := make([]View, 0, len(runs)+len(jobSummaries))
@@ -508,6 +520,12 @@ func (service *Service) project(ctx context.Context) ([]View, error) {
 	}
 	markReplacementRuns(result)
 	for i := range result {
+		for _, child := range result[i].Children {
+			if len(child.TranscriptReviews) > 0 {
+				result[i].Summary.TranscriptReview = true
+				break
+			}
+		}
 		id := result[i].Summary.WorkID
 		if !unfinishedRuns[id] {
 			result[i].projectFailureReview(failedJobs, acknowledged, driveByRun[id])
@@ -591,6 +609,24 @@ func containsFolders(scope, required []string) bool {
 	return len(required) > 0
 }
 
+// A receipt from a previous attempt does not explain the current failure.
+func terminalCause(state job.State, summary archiveworkspace.JobSummary) string {
+	if summary.StepState != workflow.Failed || summary.Revision != state.Revision || summary.CurrentStepID != state.CurrentStepID {
+		return ""
+	}
+	for _, step := range state.Steps {
+		if step.Workflow.ID != state.CurrentStepID || step.Workflow.State != workflow.Failed || len(step.FailureEvidence) == 0 {
+			continue
+		}
+		last := step.FailureEvidence[len(step.FailureEvidence)-1]
+		if last.ResultingState == workflow.Failed && last.StepID == step.Workflow.ID && last.FencingToken > 0 &&
+			last.FencingToken == step.Workflow.LastFencingToken && last.ErrorClass == summary.ErrorClass {
+			return last.RecordedCauseCode()
+		}
+	}
+	return ""
+}
+
 func failuresFromChildren(children []ChildJob) []Failure {
 	result := make([]Failure, 0)
 	for _, child := range unresolvedChildren(children) {
@@ -599,7 +635,7 @@ func failuresFromChildren(children []ChildJob) []Failure {
 		}
 		result = append(result, Failure{
 			JobID: child.Job.JobID, Folder: child.Folder, StepID: child.Job.CurrentStepID,
-			ErrorClass: child.Job.ErrorClass, LogReference: child.Job.LogReference,
+			ErrorClass: child.Job.ErrorClass, LogReference: child.Job.LogReference, CauseCode: child.failureCause,
 		})
 	}
 	return result

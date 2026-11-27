@@ -188,6 +188,22 @@ func (handler *Handler) archiveFolderFiles(writer http.ResponseWriter, request *
 	writeError(writer, http.StatusNotFound, "FOLDER_NOT_FOUND")
 }
 
+func projectTranscriptQualities(values []archiveintakeworkspace.TranscriptQualityView) []transcriptQualityView {
+	qualities := make([]transcriptQualityView, 0, len(values))
+	for _, quality := range values {
+		reasons := make([]string, 0, len(quality.Reasons))
+		for _, reason := range quality.Reasons {
+			reasons = append(reasons, string(reason))
+		}
+		qualities = append(qualities, transcriptQualityView{
+			TranscriptID: quality.TranscriptID, OriginalAssetID: quality.OriginalAssetID,
+			State: string(quality.State), Reasons: reasons, DurationMillis: quality.DurationMillis,
+			SegmentCount: quality.SegmentCount, TextCharacterCount: quality.TextCharacterCount,
+		})
+	}
+	return qualities
+}
+
 func projectDriveFolder(folder archiveintakeworkspace.FolderView) driveFolderView {
 	holdReasons := make([]string, 0, len(folder.HoldReasons))
 	for _, reason := range folder.HoldReasons {
@@ -199,18 +215,6 @@ func projectDriveFolder(folder archiveintakeworkspace.FolderView) driveFolderVie
 			ID: stage.ID, Items: stage.Items, State: string(stage.State), WaitReason: string(stage.WaitReason),
 			WaitTargetStorageID: stage.WaitTargetStorageID,
 			CompletedCount:      stage.CompletedCount, TotalCount: stage.TotalCount,
-		})
-	}
-	qualities := make([]transcriptQualityView, 0, len(folder.TranscriptQualities))
-	for _, quality := range folder.TranscriptQualities {
-		reasons := make([]string, 0, len(quality.Reasons))
-		for _, reason := range quality.Reasons {
-			reasons = append(reasons, string(reason))
-		}
-		qualities = append(qualities, transcriptQualityView{
-			TranscriptID: quality.TranscriptID, OriginalAssetID: quality.OriginalAssetID,
-			State: string(quality.State), Reasons: reasons, DurationMillis: quality.DurationMillis,
-			SegmentCount: quality.SegmentCount, TextCharacterCount: quality.TextCharacterCount,
 		})
 	}
 	workOptions := make([]driveWorkOptionView, 0, len(folder.WorkOptions))
@@ -230,7 +234,7 @@ func projectDriveFolder(folder archiveintakeworkspace.FolderView) driveFolderVie
 		ArchiveDate: folder.ArchiveDate, ArchiveDisplayName: folder.ArchiveDisplayName,
 		ArchiveVideoFileName: folder.ArchiveVideoFileName, ArchiveState: string(folder.ArchiveState),
 		CanAddTranscription: folder.CanAddTranscription,
-		TranscriptQualities: qualities,
+		TranscriptQualities: projectTranscriptQualities(folder.TranscriptQualities),
 	}
 	preview := folder.ExpectedResult
 	if preview.ArchiveDate != "" && preview.MinimumResultCount > 0 && preview.MaximumResultCount >= preview.MinimumResultCount {

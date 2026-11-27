@@ -300,7 +300,7 @@ func (service *Service) Projection(ctx context.Context) ([]DriveView, error) {
 			if stageTwo, ok := transcriptionJobs[receipt.ID+"\x00"+coordinated.Folder]; ok {
 				for _, stageTwoJob := range stageTwo {
 					state.projectCatalog(stageTwoJob)
-					view.TranscriptQualities = append(view.TranscriptQualities, transcriptQualities(stageTwoJob)...)
+					view.TranscriptQualities = append(view.TranscriptQualities, TranscriptQualities(stageTwoJob)...)
 				}
 				view.TranscriptionJobID = stageTwo[0].ID
 				view.CurrentStepID, view.StepState = aggregateStageTwoState(stageTwo)
@@ -1161,7 +1161,8 @@ func aggregateStageTwoState(states []job.State) (string, workflow.StepState) {
 	return "archive_catalog", workflow.Completed
 }
 
-func transcriptQualities(state job.State) []TranscriptQualityView {
+// TranscriptQualities reads validated assessments persisted with a completed transcript step.
+func TranscriptQualities(state job.State) []TranscriptQualityView {
 	for _, step := range state.Steps {
 		if step.Workflow.ID != "transcript" || step.Workflow.State != workflow.Completed || step.ExecutionSpec == nil || step.OutputRecord == nil {
 			continue

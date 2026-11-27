@@ -99,6 +99,11 @@ type StepFailureEvidence struct {
 	ResultingState      workflow.StepState            `json:"resulting_state"`
 }
 
+// RecordedCauseCode returns a structured code safe to show in work history.
+func (e StepFailureEvidence) RecordedCauseCode() string {
+	return safeFailureCode(e.CauseCode, "")
+}
+
 // StepRecoveryEvidence is the immutable reason and execution boundary for one
 // evidence-bound recovery. A recovery never erases the failure evidence that
 // caused it and never stores raw process output or filesystem paths.

@@ -290,8 +290,8 @@ function HoldDecision({ drive: current, folder, open }) {
   </div>`;
 }
 
-function TranscriptQuality({ folder }) {
-  const reviews = (folder.transcript_qualities || []).filter((quality) => quality.state === "REVIEW_RECOMMENDED");
+export function TranscriptQuality({ qualities }) {
+  const reviews = (qualities || []).filter((quality) => quality.state === "REVIEW_RECOMMENDED");
   return html`<div class="problem-body"><div class="transcript-quality">
     ${reviews.map((quality) => html`<div class="quality" key=${quality.transcript_id} data-transcript-id=${quality.transcript_id}>
       <code>${quality.transcript_id}</code>
@@ -332,7 +332,7 @@ function FaultBody({ drive: current, folder, problem }) {
 
 function ProblemBody({ drive: current, folder, problem, open }) {
   if (problem.kind === "hold") return html`<${HoldDecision} drive=${current} folder=${folder} open=${open} />`;
-  if (problem.kind === "review") return html`<${TranscriptQuality} folder=${folder} />`;
+  if (problem.kind === "review") return html`<${TranscriptQuality} qualities=${folder.transcript_qualities} />`;
   if (problem.kind === "fault") return html`<${FaultBody} drive=${current} folder=${folder} problem=${problem} />`;
   const stage = problem.stage;
   const count = stage?.total_count ? ` · ${formatCount(stage.completed_count)} / ${formatCount(stage.total_count)} 영상` : "";

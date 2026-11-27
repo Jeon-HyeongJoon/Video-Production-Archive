@@ -22,7 +22,7 @@ def work_list(route):
         "folder_count": 1,
         "video_count": 2,
         "child_job_count": 2,
-        "progress": 0.5,
+        "progress": 1,
     })
     route.fulfill(response=response, json=payload)
 
@@ -42,7 +42,7 @@ def work_detail(route):
             "folder_count": 1,
             "video_count": 2,
             "child_job_count": 2,
-            "progress": 0.5,
+            "progress": 1,
         },
         "folder_ids": ["broken"],
         "children": [],
@@ -53,6 +53,9 @@ def work_detail(route):
             "step_id": "qc",
             "error_class": "QC_CONTENT_MISMATCH",
             "log_reference": "worker://qc-failed",
+        }, {
+            "job_id": "STT-BROKEN-EVIDENCE", "folder": "recording", "step_id": "transcript",
+            "error_class": "STEP_EXECUTION_FAILED", "cause_code": "WHISPER_OUTPUT_INVALID",
         }],
     }})
 
@@ -66,7 +69,12 @@ with sync_playwright() as playwright:
 
     failures = page.locator("#run-failures")
     expect(failures).to_be_visible()
-    expect(failures).to_contain_text("실패 기록 1")
+    expect(page.locator('#run-summary [data-fact="state"]')).to_have_text("실패")
+    expect(page.locator("#run-summary .progress-fact")).to_contain_text("100%")
+    expect(failures).to_contain_text("실패 기록 2")
+    transcript = failures.locator('.failure-record[href="#/jobs/STT-BROKEN-EVIDENCE"]')
+    expect(transcript).to_contain_text("음성을 텍스트로 변환 · 전사 결과 검증 실패 · STEP_EXECUTION_FAILED · WHISPER_OUTPUT_INVALID")
+    expect(failures.locator('.failure-record[href="#/jobs/JOB-BROKEN-EVIDENCE"]')).not_to_contain_text("WHISPER_OUTPUT_INVALID")
     expect(failures).to_contain_text("broken")
     expect(failures).to_contain_text("QC_CONTENT_MISMATCH")
     expect(failures.locator(".failure-reference")).to_be_hidden()

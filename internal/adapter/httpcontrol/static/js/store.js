@@ -602,14 +602,13 @@ const LANE_KIND = { fault: "fault", decide: "decide", work: "work", resource: "w
 // workText is a work's state in words: an archive work names its phase.
 export function workText(work) {
   if (failureAcknowledged(work)) return "실패 확인됨";
-  if (work.replacement_work_id) return "새 작업으로 넘김";
+  if (work.state === "FAILED" && work.replacement_work_id) return "실패 · 새 작업으로 넘김";
   if (work.kind === "JOB" || ["QUEUED", "FAILED", "ATTENTION", "CANCELLED"].includes(work.state)) return WORK_TEXT[work.state] || work.state;
   return PHASE_LABEL[workPhase(work)] || WORK_TEXT[work.state];
 }
 
 export function workKind(work) {
-  if (failureAcknowledged(work)) return "fault";
-  if (work.replacement_work_id) return "done";
+  if (work.state === "FAILED") return "fault";
   if (work.state === "CANCELLED") return "idle";
   if (work.kind === "ARCHIVE_RUN" && !["QUEUED", "FAILED", "ATTENTION"].includes(work.state)) return PHASE_ICON[workPhase(work)] || "idle";
   return LANE_KIND[workLane(work)] || "idle";
@@ -681,7 +680,7 @@ function loader(cache, path, versionOf) {
 
 export const workDetail = loader(workDetails, (id) => `/api/v1/work/${encodeURIComponent(id)}`, (id) => {
   const work = workOf(id);
-  return work ? `${work.last_event_at}@${work.child_job_count}@${work.result_count}@${work.state}@${failureAcknowledged(work)}` : id;
+  return work ? `${work.last_event_at}@${work.child_job_count}@${work.result_count}@${work.state}@${failureAcknowledged(work)}@${work.replacement_work_id || ""}@${!!work.transcript_review_recommended}` : id;
 });
 
 export const jobDetail = loader(jobDetails, (id) => `/api/v1/jobs/${encodeURIComponent(id)}`, (id) => {
