@@ -4,14 +4,14 @@
 
 /* Layout: sidebar (search and alerts, menus, workspace list, settings) | screen | Agent.
    Under 1024px the Agent slides in from the right; under 761px the sidebar becomes a strip.
-   An achromatic ground in dark (default) or light; colour only for failure, decision and done. */
+   An achromatic ground in dark (default) or light; colour for failure, decision, progress and completion. */
 :root,[data-theme="dark"]{
   color-scheme:dark;
   --canvas:#151515;--surface:#1b1b1b;--raised:#212121;--sunken:#272727;--line:#343434;--hair:#2b2b2b;--strong:#4d4d4d;
   --ink:#e0e0e0;--soft:#c4c4c4;--muted:#a6a6a6;--idle:#737373;
   --fault:#e5484d;--fault-ink:#ff8589;--fault-soft:#2b1415;
   --decide:#f0b13a;--decide-ink:#f5c56b;--decide-soft:#2a210f;
-  --done:#3db97a;--done-ink:#63d498;--done-soft:#0f2419;--on-done:#062012;
+  --done:#3db97a;--done-ink:#63d498;--done-soft:#0f2419;--on-done:#062012;--progress-fill:var(--done);
   --btn:#e0e0e0;--btn-ink:#151515;--side-shadow:-12px 0 32px rgba(0,0,0,.45);--scrim:rgba(0,0,0,.55);
   --bubble:#f2f2f2;--bubble-ink:#151515;--bubble-muted:#5f5f5f;--bubble-line:transparent
 }
@@ -21,7 +21,7 @@
   --ink:#333333;--soft:#4d4d4d;--muted:#666666;--idle:#8a8a8a;
   --fault:#d93036;--fault-ink:#c0272d;--fault-soft:#fdeeee;
   --decide:#e8a317;--decide-ink:#8a5a00;--decide-soft:#fdf5e3;
-  --done:#2a9d63;--done-ink:#1d7a4b;--done-soft:#eaf6ef;--on-done:#ffffff;
+  --done:#2a9d63;--done-ink:#1d7a4b;--done-soft:#eaf6ef;--on-done:#ffffff;--progress-fill:var(--done-ink);
   --btn:#333333;--btn-ink:#ffffff;--side-shadow:-12px 0 32px rgba(0,0,0,.14);--scrim:rgba(0,0,0,.28);
   --bubble:#ffffff;--bubble-ink:#222222;--bubble-muted:#6b6b6b;--bubble-line:#dedede
 }
@@ -116,8 +116,7 @@ summary::-webkit-details-marker{display:none}
 
 /* ─── Motion primitives ─── */
 .meter{display:block;height:4px;border-radius:2px;background:var(--line);overflow:hidden}
-.meter>span{display:block;height:100%;background:var(--ink);transform-origin:0 50%;transform:scaleX(var(--p,0));transition:transform var(--dur-long) var(--ease-standard),background-color var(--dur-medium) linear}
-.meter>span[data-done="true"]{background:var(--done)}
+.meter>span{display:block;height:100%;background:var(--progress-fill);transform-origin:0 50%;transform:scaleX(var(--p,0));transition:transform var(--dur-long) var(--ease-standard),background-color var(--dur-medium) linear}
 .fold{display:grid;grid-template-rows:0fr;transition:grid-template-rows var(--dur-medium) var(--ease-standard)}
 .fold[data-open="true"]{grid-template-rows:1fr}
 .fold-clip{min-height:0;overflow:clip;opacity:0;transition:opacity var(--dur-short) linear}

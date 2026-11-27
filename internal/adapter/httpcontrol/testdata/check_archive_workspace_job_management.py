@@ -4,6 +4,32 @@ import sys
 from playwright.sync_api import expect, sync_playwright
 
 
+def check_progress_colors(meter, theme, progress):
+    expect(meter.page.locator("html")).to_have_attribute("data-theme", theme)
+    expect(meter).to_be_visible()
+    expect(meter).to_have_attribute("aria-valuenow", str(round(100 * progress)))
+    colors, widths = meter.evaluate("""bar => {
+        const parts = [bar.firstElementChild, bar];
+        return [parts.map(part => getComputedStyle(part).backgroundColor),
+                parts.map(part => part.getBoundingClientRect().width)];
+    }""")
+    assert 0 < widths[0] < widths[1] and abs(widths[0] - widths[1] * progress) < 1, widths
+    opaque = [re.fullmatch(r"rgb\((\d+), (\d+), (\d+)\)", color) for color in colors]
+    assert all(opaque), colors
+    fill, track = [tuple(map(int, match.groups())) for match in opaque]
+    assert fill[1] > max(fill[0], fill[2]) and track[0] == track[1] == track[2], colors
+
+    def luminance(rgb):
+        channels = [value / 255 for value in rgb]
+        linear = [v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in channels]
+        return sum(v * weight for v, weight in zip(linear, (0.2126, 0.7152, 0.0722)))
+
+    low, high = sorted((luminance(fill), luminance(track)))
+    contrast = (high + 0.05) / (low + 0.05)
+    assert contrast >= 3, (theme, colors, contrast)
+    print(f"{theme}: {progress:.0%} progress, {colors[0]} on {colors[1]}, contrast {contrast:.2f}:1")
+
+
 with sync_playwright() as playwright:
     browser = playwright.chromium.launch()
     page = browser.new_page(viewport={"width": 1440, "height": 900}, color_scheme="light", locale="ko-KR")
@@ -87,6 +113,15 @@ with sync_playwright() as playwright:
     expect(page.locator(".sidebar .side-tools #alert-button")).to_be_visible()
     expect(page.locator(".sidebar .side-foot #open-settings")).to_be_visible()
     expect(page.locator(".topbar, #theme-switch")).to_have_count(0)
+    work = page.request.get(sys.argv[1] + "/api/v1/work").json()["data"]
+    progress = next(item["progress"] for item in work if item["work_id"] == "ARCHIVE-RUN-1")
+    meter = archive_run.get_by_role("progressbar")
+    check_progress_colors(meter, "dark", progress)
+    page.locator("#open-settings").click()
+    page.locator('[data-theme-choice="light"]').click()
+    page.locator('#menu [data-menu="jobs"]').click()
+    check_progress_colors(meter, "light", progress)
+
     def idle_work(route):
         payload = route.fetch().json()
         payload["data"] = [row for row in payload["data"] if row["state"] not in ("ACTIVE", "QUEUED")]
