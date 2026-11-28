@@ -392,6 +392,8 @@ html[data-stale] .view [data-action],html[data-stale] .agent-pane [data-action]{
 .work-block:last-child{border-bottom-width:1px}
 .work-block>.job-row{border:0}
 .work-row[aria-expanded="true"]{background:var(--sunken)}
+/* Expose the whole detail link when the row opens. Its contents still fade in. */
+.work-block>.fold[data-open="true"]{transition:none}
 .row-issue{margin-left:6px}
 .work-children{padding:6px 12px 12px 26px;display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--hair);background:var(--canvas)}
 .children-head{padding-top:4px;display:flex;align-items:center;gap:12px;color:var(--muted);font-size:var(--text-xs);font-weight:600}

@@ -15,13 +15,29 @@ export const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
 // transition runs update inside a View Transition of the given kind; CSS picks
 // the movement by html[data-vt]. A hidden tab updates without one.
-export function transition(kind, update, after) {
+export async function transition(kind, update, after) {
   const run = async () => {
     update();
     await settle();
     after?.();
   };
-  if (!canTransition || document.hidden) return run();
+  if (document.hidden) return run();
+  if (kind === "list" && document.querySelector('a[href^="#/"]:active')) {
+    // Keep the pressed link in place through pointerup and the ensuing click.
+    // Reordering the rows, or taking a transition snapshot, can steal the click.
+    await new Promise((resolve) => {
+      const listeners = new AbortController();
+      const release = () => {
+        listeners.abort();
+        setTimeout(resolve, 0);
+      };
+      for (const event of ["pointerup", "pointercancel", "keyup", "blur"]) {
+        window.addEventListener(event, release, { signal: listeners.signal });
+      }
+    });
+    return run();
+  }
+  if (!canTransition || (kind === "list" && $root.dataset.vt?.startsWith("nav-"))) return run();
   const mine = ++token;
   $root.dataset.vt = kind;
   const view = document.startViewTransition(run);

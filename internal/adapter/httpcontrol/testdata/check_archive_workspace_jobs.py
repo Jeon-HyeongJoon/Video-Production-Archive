@@ -40,9 +40,45 @@ with sync_playwright() as playwright:
     page.goto(sys.argv[1] + "/#/jobs", wait_until="networkidle")
     row = page.locator('#attention-jobs .work-row[data-work-id="JOB-REVIEW"]')
     expect(row).to_contain_text("직접 확인 필요")
+    row.evaluate("""row => row.addEventListener('click', () => {
+        window.reviewLinkReady = new Promise(resolve => requestAnimationFrame(() => {
+            const link = row.parentElement.querySelector('.children-head a');
+            if (!link) return resolve(false);
+            const rect = link.getBoundingClientRect();
+            resolve(link.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)));
+        }));
+    }, {once: true})""")
     row.click()
+    assert page.evaluate("window.reviewLinkReady"), "expanded Job detail link is clipped at its center"
     page.locator('#attention-jobs .work-block[data-work-id="JOB-REVIEW"] .children-head a').click()
     expect(page).to_have_url(sys.argv[1] + "/#/jobs/JOB-REVIEW")
     expect(page.locator('#job-steps .step-item[data-step="approve-summary"] .stage-state')).to_have_text("WAITING · APPROVAL · 82%")
     expect(page.locator('#job-steps .step-item[data-step="approve-summary"]')).to_have_attribute("data-signal", "decide")
+
+    # A queued Job starts while the operator is pressing another Job's link.
+    page.go_back()
+    link = page.locator('#attention-jobs .work-block[data-work-id="JOB-REVIEW"] .children-head a')
+    expect(link).to_have_attribute("href", "#/jobs/JOB-REVIEW")
+    link.hover()
+    page.mouse.down()
+
+    def start_queued_job(route):
+        response = route.fetch()
+        payload = response.json()
+        next(job for job in payload["data"] if job["work_id"] == "JOB-QUEUED")["state"] = "ACTIVE"
+        route.fulfill(response=response, json=payload)
+
+    page.route("**/api/v1/work", start_queued_job)
+    with page.expect_event("requestfinished", predicate=lambda request: request.url.endswith("/api/v1/work")):
+        page.evaluate("""async () => {
+            const store = await import('/assets/js/store.js');
+            window.workRefresh = store.refresh();
+        }""")
+    page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+    page.mouse.up()
+    expect(page).to_have_url(sys.argv[1] + "/#/jobs/JOB-REVIEW")
+    expect(page.locator('#job-steps .step-item[data-step="approve-summary"] .stage-state')).to_have_text("WAITING · APPROVAL · 82%")
+    page.evaluate("window.workRefresh")
+    page.go_back()
+    expect(page.locator('#active-jobs .work-row[data-work-id="JOB-QUEUED"]')).to_be_visible()
     browser.close()
