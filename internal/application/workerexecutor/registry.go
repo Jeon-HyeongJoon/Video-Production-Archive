@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	osexec "os/exec"
 	"path"
 	"sort"
 	"strings"
@@ -411,19 +410,18 @@ func operationFailureDetails(operation execution.Operation, err error) (string, 
 		code = "MEDIA_OPERATION_FAILED"
 		summary = "Media operation failed"
 	}
-	var exitError *osexec.ExitError
+	var exitCode *int
+	var exited interface{ ExitCode() int }
+	if errors.As(err, &exited) {
+		status := exited.ExitCode()
+		exitCode = &status
+	}
 	if errors.Is(err, ffmpeg.ErrQCDecodeExecution) {
-		var exitCode *int
-		if errors.As(err, &exitError) {
-			code := exitError.ExitCode()
-			exitCode = &code
-		}
 		return "QC_DECODE_EXECUTION_FAILED", "FFmpeg could not complete the full video and audio decode", exitCode
 	}
-	if errors.As(err, &exitError) {
-		exitCode := exitError.ExitCode()
+	if exitCode != nil && *exitCode != 0 {
 		if operation == execution.OperationQCRendition && errors.Is(err, ffprobe.ErrProbeFailed) {
-			return "FFPROBE_EXECUTION_FAILED", "FFprobe could not read the QC target stream headers", &exitCode
+			return "FFPROBE_EXECUTION_FAILED", "FFprobe could not read the QC target stream headers", exitCode
 		}
 		if operation == execution.OperationTranscribeAudio {
 			var openFailure *whispercpp.OutputOpenFailure
@@ -432,18 +430,18 @@ func operationFailureDetails(operation execution.Operation, err error) (string, 
 				if openFailure.WindowsPathUnits >= 260 {
 					cause = execution.WhisperLongOutputOpenFailed
 				}
-				return cause, openFailure.Error(), &exitCode
+				return cause, openFailure.Error(), exitCode
 			}
 			if errors.Is(err, whispercpp.ErrInvalidModel) {
-				return "WHISPER_MODEL_INVALID", "Whisper rejected the configured model file signature", &exitCode
+				return "WHISPER_MODEL_INVALID", "Whisper rejected the configured model file signature", exitCode
 			}
 		}
-		return "PROCESS_EXIT_NONZERO", summary, &exitCode
+		return "PROCESS_EXIT_NONZERO", summary, exitCode
 	}
 	if causeCode, causeSummary, classified := typedFailureCause(err); classified {
-		return causeCode, causeSummary, nil
+		return causeCode, causeSummary, exitCode
 	}
-	return code, summary, nil
+	return code, summary, exitCode
 }
 
 func typedFailureCause(err error) (string, string, bool) {

@@ -44,7 +44,7 @@ QC는 렌더 요청값을 그대로 신뢰하지 않는다. 게시 파일을 ffp
 
 원본 검사 기록의 `method=FFPROBE_STREAM_HEADERS`는 컨테이너와 스트림 헤더를 읽었다는 근거다. 렌더 중의 임시 파일 검사도 헤더와 바이트를 확인한다. QC는 보관 대상 파일에 FFmpeg를 한 번 실행해 모든 영상·오디오 스트림을 끝까지 디코딩한다. 원본을 그대로 보관하면 그 파일이 검사 대상이다. 렌더 경로에서는 원본 기술정보를 다시 전체 디코딩하지 않는다. `QCT-006`
 
-완료한 QC의 `DECODABLE.actual=FULL_AV_DECODE_COMPLETED`와 Step 출력 기록의 `verification://full-av-decode/<평가 ID>/<대상 SHA-256>`가 전체 검사 근거다. 중간 패킷을 디코더가 거부하면 `QC_CHECK_FAILED`의 해당 항목에 `INVALID_MEDIA_DATA`가 남는다. 종료 코드와 설정된 Worker의 process log는 같은 실패 시도에서 조회한다. 취소는 중단으로 기록하며 디코더 실행 장애와 완료를 확인할 수 없는 실행은 `QC_DECODE_EXECUTION_FAILED`로 보고한다. 과거 평가의 `DECODABLE.actual=true`와 검사 방식이 비어 있는 기록으로는 전체 디코딩 여부를 확인할 수 없다.
+완료한 QC의 `DECODABLE.actual=FULL_AV_DECODE_COMPLETED`와 Step 출력 기록의 `verification://full-av-decode/<평가 ID>/<대상 SHA-256>`가 전체 검사 근거다. 중간 패킷을 디코더가 거부하면 `QC_CHECK_FAILED`의 해당 항목에 `INVALID_MEDIA_DATA`가 남는다. Ubuntu의 FFmpeg 6.1.1은 H.264 또는 AAC 손상을 보고하고도 종료 코드 0을 반환할 수 있다. 이때도 QC는 실패하며 해당 시도의 실제 종료 코드 0을 기록한다. Worker가 보관한 process log도 같은 시도에서 조회한다. 취소는 중단으로 기록하며 디코더 실행 장애와 완료를 확인할 수 없는 실행은 `QC_DECODE_EXECUTION_FAILED`로 보고한다. 과거 평가의 `DECODABLE.actual=true`와 검사 방식이 비어 있는 기록으로는 전체 디코딩 여부를 확인할 수 없다.
 
 Catalog는 파일을 이동하거나 경로를 검색 키로 사용하지 않는다. 사람 또는 Archivist가 작성한 제목·설명·키워드는 OriginalAsset별 추가 전용 `CatalogRecord` 리비전으로 남긴다. 자산 검색은 최신 CatalogRecord와 최신 MediaInspection을 결합해 text·video codec·길이 조건을 적용하며 OriginalAsset 콘텐츠 정체성을 반환한다. 전사 검색은 별도 segment hit 모델로 최신 Transcript의 timecode를 반환한다. `CAT-001~003`
 

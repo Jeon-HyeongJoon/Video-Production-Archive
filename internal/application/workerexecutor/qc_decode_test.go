@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,8 +21,10 @@ import (
 
 // Requirement: QCT-006
 func TestRenditionQCRequiresFullStreamDecode(t *testing.T) {
-	for _, sample := range []struct{ name, damagedStream string }{
-		{"healthy", ""}, {"damaged video", "v:0"}, {"damaged second audio", "a:1"},
+	for _, sample := range []struct{ name, damagedStream, diagnostic string }{
+		{"healthy", "", ""},
+		{"damaged video", "v:0", "Invalid NAL unit size ("},
+		{"damaged second audio", "a:1", "Error decoding AAC frame header."},
 	} {
 		t.Run(sample.name, func(t *testing.T) {
 			config, roots, spec := mediaVerificationFixture(t, 3000)
@@ -68,18 +73,42 @@ func TestRenditionQCRequiresFullStreamDecode(t *testing.T) {
 			renderTestOK(t, err)
 			registry, err := NewProduction(config, roots)
 			renderTestOK(t, err)
+			ops := registry.handlers[execution.OperationInspectMedia].(*inspectionOperationHandler).operations
+			decode := &observedQCDecode{StreamRunner: ops.runner}
+			ops.runner = decode
 			start := time.Now()
 			result := registry.ExecuteDirect(context.Background(), spec, 1)
-			t.Logf("bytes=%d sha256=%s QC=%s success=%t", size, sum, time.Since(start), result.Success)
+			if decode.calls != 1 {
+				t.Fatalf("expected one real decode, observed %d", decode.calls)
+			}
+			exitCode := 0
+			if decode.err != nil {
+				var exit *exec.ExitError
+				if !errors.As(decode.err, &exit) {
+					t.Fatalf("decoder did not return an exit status: %v", decode.err)
+				}
+				exitCode = exit.ExitCode()
+			}
+			t.Logf("bytes=%d sha256=%s QC=%s ffmpeg_exit=%d success=%t", size, sum, time.Since(start), exitCode, result.Success)
 			if sample.damagedStream != "" {
-				if result.Success || result.QCFailure == nil || result.ProcessExitCode == nil || *result.ProcessExitCode == 0 || result.CauseCode != "QC_CHECK_FAILED" || len(result.QCFailure.Checks) != 1 || result.QCFailure.Checks[0].Kind != qc.CheckDecodable || result.QCFailure.Checks[0].Actual != "INVALID_MEDIA_DATA" {
-					t.Fatalf("damaged packet QC=%+v", result)
+				if !strings.Contains(decode.stderr.String(), sample.diagnostic) {
+					t.Fatalf("decoder did not report %q for %s: %s", sample.diagnostic, sample.damagedStream, &decode.stderr)
+				}
+				if result.Success || result.FailureClass != workflow.FailureInput || result.CauseCode != "QC_CHECK_FAILED" || result.ProcessExitCode == nil || *result.ProcessExitCode != exitCode || len(result.Outputs) != 0 || len(result.VerificationReferences) != 0 {
+					detail, _ := json.Marshal(result)
+					t.Fatalf("expected measured QC failure with FFmpeg exit %d, got %s", exitCode, detail)
+				}
+				failure := result.QCFailure
+				wantCheck := qc.Check{Kind: qc.CheckDecodable, Expected: "FULL_AV_DECODE_COMPLETED", Actual: "INVALID_MEDIA_DATA"}
+				if failure == nil || failure.AssessmentID != spec.Outputs[0].ID || failure.TargetArtifactID != input.OriginalAssetID || failure.SourceInspectionID != input.InspectionID || !slices.Equal(failure.Checks, []qc.Check{wantCheck}) {
+					detail, _ := json.Marshal(failure)
+					t.Fatalf("incorrect damage evidence: %s", detail)
 				}
 				if exists, err := roots.MustRoot("archive").Exists(spec.Outputs[0].RelativePath); err != nil || exists {
 					t.Fatal("failed QC report published", exists, err)
 				}
 			} else {
-				if !result.Success || !slices.Contains(result.VerificationReferences, "verification://full-av-decode/"+spec.Outputs[0].ID+"/"+sum) {
+				if exitCode != 0 || !result.Success || !slices.Contains(result.VerificationReferences, "verification://full-av-decode/"+spec.Outputs[0].ID+"/"+sum) {
 					t.Fatalf("clean packet QC=%+v", result)
 				}
 				data, err := roots.MustRoot("archive").ReadFile(spec.Outputs[0].RelativePath)
@@ -117,14 +146,35 @@ func TestRenditionQCRequiresFullStreamDecode(t *testing.T) {
 				if result.Cancellation == nil || !result.Cancellation.ProcessStopped || !result.Cancellation.CleanupConfirmed {
 					t.Fatal(result)
 				}
-			} else if result.FailureClass != workflow.FailureTransient || result.CauseCode != "QC_DECODE_EXECUTION_FAILED" || (mode == "decoder process error" && result.ProcessExitCode == nil) {
-				t.Fatal(result)
+			} else {
+				if result.FailureClass != workflow.FailureTransient || result.CauseCode != "QC_DECODE_EXECUTION_FAILED" {
+					t.Fatal(result)
+				}
+				if mode == "missing decoder" && result.ProcessExitCode != nil {
+					t.Fatalf("missing decoder reported exit %d", *result.ProcessExitCode)
+				}
+				if mode == "decoder process error" && (result.ProcessExitCode == nil || *result.ProcessExitCode == 0) {
+					t.Fatal("decoder process failure requires its nonzero exit status", result)
+				}
 			}
 			if exists, err := roots.MustRoot("archive").Exists(spec.Outputs[0].RelativePath); err != nil || exists {
 				t.Fatal("incomplete decode published QC", exists, err)
 			}
 		})
 	}
+}
+
+type observedQCDecode struct {
+	execution.StreamRunner
+	calls  int
+	err    error
+	stderr bytes.Buffer
+}
+
+func (r *observedQCDecode) RunStreams(ctx context.Context, exe string, args []string, stdout, stderr io.Writer) error {
+	r.calls++
+	r.err = r.StreamRunner.RunStreams(ctx, exe, args, stdout, io.MultiWriter(stderr, &r.stderr))
+	return r.err
 }
 
 // Cancel after the real decoder emits its first progress bytes. The process

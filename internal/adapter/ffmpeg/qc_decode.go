@@ -12,6 +12,14 @@ import (
 
 var ErrQCDecodeExecution = errors.New("FFmpeg full A/V decode did not complete")
 
+// FFmpeg 6.1.1 can report invalid packets and still exit successfully.
+type invalidDataWithZeroExit struct{}
+
+func (invalidDataWithZeroExit) Error() string {
+	return "FFmpeg reported invalid media data and exited with status zero"
+}
+func (invalidDataWithZeroExit) ExitCode() int { return 0 }
+
 // DecodeOutput reads every mapped video and audio stream to EOF. Only a
 // decoder/demuxer rejection of input data is a measured media failure.
 func DecodeOutput(ctx context.Context, runner execution.StreamRunner, executable, input string) (qc.DecodeStatus, error) {
@@ -48,7 +56,7 @@ func DecodeOutput(ctx context.Context, runner execution.StreamRunner, executable
 		return qc.DecodeNotRun, errors.Join(ErrQCDecodeExecution, err)
 	}
 	if invalidData {
-		return qc.DecodeInvalidData, nil
+		return qc.DecodeInvalidData, invalidDataWithZeroExit{}
 	}
 	if !completed {
 		return qc.DecodeNotRun, ErrQCDecodeExecution
