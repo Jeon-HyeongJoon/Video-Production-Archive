@@ -315,3 +315,11 @@ Adapter 경계도 구현 상태다.
 macOS Keychain credential 왕복, ChatGPT OAuth Profile·token 회전, stateless streaming Responses 계약, loopback local Chat Completions Adapter, 제한 도구 루프와 실행 상한은 `CFG-015`, `AGT-016~021`로 구현됐다. Host process 계약에서 local model fixture가 Archive MCP 도구를 호출하고 receipt 뒤 최종 응답을 내는 수직 조립은 `LRH-016`으로 검증한다. 실제 macOS ChatGPT 계정의 읽기 도구 Turn은 `LRH-015`, 실제 자체 LLM의 읽기 도구 Turn은 `LRH-017` acceptance가 각각 소유한다. 현재 Mac 계정은 plan 사용 권한 동의 단계에서 차단되어 `LRH-015`를 planned로 유지하며, 실제 자체 LLM endpoint가 준비되기 전에는 `LRH-017`을 planned로 유지한다. 이 경계는 Codex·Claude의 native resume acceptance `LRH-009`, `LRH-014`를 대신하지 않으며 다계정 Router `AGT-001~015`도 구현됐다고 간주하지 않는다.
 
 원본 탐색 누락은 드라이브 후보에서, QC 측정 실패와 후보별 배정 차단은 원래 작업의 진단에서 확인한다. 작업 미선택 상태에서 Control 모니터 장애·회복 및 최근 명령 호출은 전체 현황으로 확인한다. 원인 미분류나 미완료 호출에는 자동 복구 권한을 부여하지 않는다. `DEV-017`, `QCT-005`, `DSP-005`, `OBS-012~013`
+
+### 실패·지연·복구 이력을 묻는 Turn
+
+고정한 Job의 `archive.work.diagnostics.get.v1`에서 단계별 `observed_intervals`를 읽는다. 각 대기에는 원장의 WaitReason과 양끝 관측 시각을, 각 실행에는 같은 fencing token의 실패 근거나 완료 검증 참조를 인용한다. 종료 시각이 없는 구간은 미확정으로 남긴다. 과거 QC처럼 실패 상태만 확인되면 상세와 시도 시간의 결손을 알린다. `archive.system.status.get.v1`에 `{"view":"capability_run","run_id":"…"}`를 주면 해당 호출의 저장된 단계만 반환한다. `OBS-005`, `OBS-013~014`
+
+복구가 수락되면 호출 결과에서 복구 증적 또는 후속 Job ID, 사후 진단 fingerprint를 확인한다. 새 실행이 출력을 정산했을 때 같은 단계의 완료 검증 참조로 결과를 확인한다. 복구 Job을 만든 시각과 출력 검증을 끝낸 시각은 각각의 관측으로 설명한다. 거부된 복구는 호출별 오류 코드로 남고 원래 실패 근거는 유지된다. `MCP-011`
+
+작업 공간의 변경 응답에 있는 `X-Capability-Run-ID`는 `archive.system.status.get.v1`의 `capability_run` 조회로 확인한다. 실행 ID가 없는 경우 같은 도구의 `capability_target`과 정확한 대상 또는 Job ID를 사용한다. 빈 조회는 기록된 호출이 없다는 뜻이며, 과거 작업의 성공 여부와 원인은 별도 상태·실패 증거를 확인한다. `OBS-015`

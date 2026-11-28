@@ -1,0 +1,66 @@
+# 자동 분류 v4 기본 정책. 전체 파일을 복사해 수정한다.
+# 단서는 소문자로 정규화한 상대 폴더 경로 또는 파일명(확장자 포함)에 적용한다.
+# literals는 대소문자를 구분하지 않는 부분 문자열이다. 마침표·괄호도 글자 그대로 비교한다.
+# patterns는 Go 정규식(RE2)이다. 경계가 필요한 영문 약어는 아래 vj처럼 쓴다.
+# 각 목록은 위에서부터 첫 일치를 근거로 기록한다. 빈 목록 []도 허용한다.
+version: 4
+clues:
+  # 폴더 또는 파일 하나라도 해당하면 명시적 VJ 원본 단서다.
+  vj:
+    literals: []
+    patterns: ['(^|[^a-z])vj([^a-z]|$)', '소스[ ]*(촬영|컷)']
+  # 일반 녹화 표기. 녹화·VJ·촬영 경로 자체가 명시되면 날짜 없는 폴더도 판정한다.
+  recording:
+    literals: ['녹화']
+    patterns: ['(^|[^a-z])(pgm|cln|recordings?)([^a-z]|$)']
+  # 추가 녹화 단서. 마지막 폴더에 있으면 채널 표기로도 사용한다.
+  # 이 목록에만 있는 단서로는 고정한 목록의 행사 미확인을 해제하지 않는다.
+  recording_channel:
+    literals: ['클린본', '갤러리녹화']
+    patterns: ['(^|[^a-z])(pgm|cln)([^a-z]|$)', '[-_]녹[-_]', '풀[ ]*(녹화|영상)', '전체[ ]*녹화']
+  capture_folder:
+    literals: ['촬영물']
+    patterns: []
+  capture_path_hint: # 일반 촬영 표기. 목록에서 카메라 원본이라고 단정하지 않고 검사 후에 적용한다.
+    literals: []
+    patterns: ['(^|[ /_(-])촬영($|[ /_)\-])', '(^|/)footage(/|$)']
+  # 폴더·파일 양쪽의 편집·선별 표기와 폴더에서만 확인하는 보류 표기.
+  hold:
+    literals: ['셀렉', '셀랙', '샐랙', '샐렉', '보고용', '요약본', '색보정', '하이라이트', '타이틀', '수정본']
+    patterns: ['ok[ ]*(컷|cut)', '컷[ ]*편집']
+  hold_folder:
+    literals: ['편집', '참고자료', '리허설', '사전준비', '타임랩스', '인터벌', '(footage)', '. 서류']
+    patterns: []
+  # 카메라 이름은 카드·원본 경로와 함께 보는 보조 단서다.
+  camera_folder:
+    literals: ['드론촬영']
+    patterns: ['(^|/)[ _#().\[\]-]*(origin|원본)[ _#().\[\]-]*(/|$)']
+  camera_filename:
+    literals: []
+    patterns: ['^(c|clip|h[0-9]{2}a|dji_|img_|[0-9]+a_|v[0-9]+_|cbh_)[0-9]+\.(mp4|mov|mxf|mts)$']
+  # 편집 Source 안의 모든 파일이 해당하면 '녹화 입력'이라는 검토 근거만 남긴다.
+  recorded_input_filename:
+    literals: ['녹화', 'screen_recording']
+    patterns: []
+  # 이름이 손실되면 짧다는 이유만으로 VJ로 판단할 수 없다.
+  lost_filename:
+    literals: []
+    patterns: ['^파일명 손실된 파일']
+thresholds:
+  short_clip_max_ms: 180000       # 밀리초 이하. 촬영 경로의 짧은 컷과 합본 후보에 적용
+  camera_min_width_px: 1920      # 이름이 손실된 촬영 컷·카메라 후보의 최소 너비와 높이(픽셀)
+  camera_min_height_px: 1080
+  camera_min_video_bps: 25000000 # 영상 스트림 초당 비트. 컨테이너 전체 비트레이트는 사용하지 않는다.
+  long_recording_min_ms: 1200000  # 밀리초 이상이며 오디오가 있어야 장시간 녹화 후보
+  position_min_width_px: 1280    # 위치 채널에는 장시간·오디오 외에 최소 너비·높이도 필요
+  position_min_height_px: 720
+  sequence_min_files: 2          # 합본에 필요한 최소 파일 수. 2 이상
+render:
+  vj_mode: merge_verified        # merge_verified 또는 individual
+  vj_kbps: 20000                 # 개별 출력은 6000 또는 20000 kbps, 합본은 20000만 지원
+  recording_kbps: 6000           # 녹화는 항상 개별 출력, 6000 또는 20000 kbps
+# 검사·목록·행사 충돌 및 프록시·렌더 캐시 등 수동 검토가 먼저다. 역할 간 충돌도 폴더 전체 보류다.
+# 이후 명시적 역할, 촬영 폴더의 짧은 이름 보존 컷, 기술 단서, 장시간 유음 녹화 순으로 판단한다.
+# 파일명만 명시적인 경우 고정 목록에 행사 또는 촬영·역할 폴더 근거도 있어야 한다.
+# 모든 임곗값은 양수이며 장시간 하한은 짧은 컷 상한보다 커야 한다.
+# 어느 조건에도 맞지 않으면 보류한다. 모두 짧은 VJ이고 컷 번호와 규격이 검증된 경우에만 합본한다.

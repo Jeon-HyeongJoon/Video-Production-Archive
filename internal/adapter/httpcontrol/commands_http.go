@@ -61,6 +61,7 @@ func (handler *Handler) createJob(writer http.ResponseWriter, request *http.Requ
 	if !decodeJSON(writer, request, &payload) {
 		return
 	}
+	bindMutationCommand(writer, payload.CommandID)
 	result, err := handler.commands.Execute(request.Context(), handler.envelope(request, command.Envelope{
 		CommandID: payload.CommandID, CommandType: job.CreateCommand, TargetID: payload.JobID,
 		ExpectedRevision: payload.ExpectedRevision, IdempotencyKey: payload.IdempotencyKey, Reason: payload.Reason,
@@ -83,6 +84,7 @@ func (handler *Handler) cancelJob(writer http.ResponseWriter, request *http.Requ
 	if !decodeJSON(writer, request, &payload) {
 		return
 	}
+	bindMutationCommand(writer, payload.CommandID)
 	result, err := handler.commands.Execute(request.Context(), handler.envelope(request, command.Envelope{
 		CommandID: payload.CommandID, CommandType: job.CancelCommand, TargetID: request.PathValue("jobID"),
 		ExpectedRevision: payload.ExpectedRevision, IdempotencyKey: payload.IdempotencyKey, Reason: payload.Reason,
@@ -110,6 +112,12 @@ func (handler *Handler) allowMutation(writer http.ResponseWriter, request *http.
 	}) != nil {
 		writeError(writer, http.StatusForbidden, "BROWSER_MUTATION_DENIED")
 		return false
+	}
+	if receipt, ok := writer.(*mutationResponse); ok {
+		if err := receipt.begin(handler); err != nil {
+			writeError(writer, http.StatusServiceUnavailable, "CAPABILITY_EVIDENCE_UNAVAILABLE")
+			return false
+		}
 	}
 	return true
 }

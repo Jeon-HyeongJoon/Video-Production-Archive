@@ -5,6 +5,8 @@
 package archiverun
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -40,24 +42,27 @@ type StageOwnership struct {
 }
 
 type State struct {
-	ClassificationPolicy    uint32                               `json:"classification_policy,omitempty"`
-	ClassificationContexts  map[string]organization.EventContext `json:"classification_contexts,omitempty"`
-	ID                      string                               `json:"id"`
-	Revision                uint64                               `json:"revision"`
-	WorkerID                string                               `json:"worker_id"`
-	SourceStorageID         string                               `json:"source_storage_id"`
-	SourceVolumeID          string                               `json:"source_volume_id"`
-	SourcePhysicalDeviceID  string                               `json:"source_physical_device_id"`
-	ArchiveStorageID        string                               `json:"archive_storage_id"`
-	StartIdempotencyKey     string                               `json:"start_idempotency_key"`
-	FolderDiscoveryRevision uint64                               `json:"folder_discovery_revision"`
-	FolderIDs               []string                             `json:"folder_ids"`
-	SelectedBy              command.Actor                        `json:"selected_by"`
-	StageOwnerships         []StageOwnership                     `json:"stage_ownerships"`
-	CreatedAt               time.Time                            `json:"created_at"`
+	ClassificationRulesYAML   string                               `json:"classification_rules_yaml,omitempty"`
+	ClassificationRulesSHA256 string                               `json:"classification_rules_sha256,omitempty"`
+	ClassificationPolicy      uint32                               `json:"classification_policy,omitempty"`
+	ClassificationContexts    map[string]organization.EventContext `json:"classification_contexts,omitempty"`
+	ID                        string                               `json:"id"`
+	Revision                  uint64                               `json:"revision"`
+	WorkerID                  string                               `json:"worker_id"`
+	SourceStorageID           string                               `json:"source_storage_id"`
+	SourceVolumeID            string                               `json:"source_volume_id"`
+	SourcePhysicalDeviceID    string                               `json:"source_physical_device_id"`
+	ArchiveStorageID          string                               `json:"archive_storage_id"`
+	StartIdempotencyKey       string                               `json:"start_idempotency_key"`
+	FolderDiscoveryRevision   uint64                               `json:"folder_discovery_revision"`
+	FolderIDs                 []string                             `json:"folder_ids"`
+	SelectedBy                command.Actor                        `json:"selected_by"`
+	StageOwnerships           []StageOwnership                     `json:"stage_ownerships"`
+	CreatedAt                 time.Time                            `json:"created_at"`
 }
 
 type CreateParameters struct {
+	ClassificationRulesYAML string                               `json:"classification_rules_yaml,omitempty"`
 	ClassificationPolicy    uint32                               `json:"classification_policy,omitempty"`
 	ClassificationContexts  map[string]organization.EventContext `json:"classification_contexts,omitempty"`
 	WorkerID                string                               `json:"worker_id"`
@@ -127,7 +132,13 @@ func (handler *Handler) Handle(envelope command.Envelope, snapshot command.Snaps
 			return command.Change{}, command.DeterministicFailure("INVALID_ARCHIVE_RUN", ErrInvalidArchiveRun)
 		}
 	}
+	if parameters.ClassificationRulesYAML != "" {
+		if _, err := organization.ParseClassificationRules([]byte(parameters.ClassificationRulesYAML)); err != nil || parameters.ClassificationPolicy != organization.DrivePolicyVersion {
+			return command.Change{}, command.DeterministicFailure("INVALID_ARCHIVE_RUN", errors.Join(ErrInvalidArchiveRun, err))
+		}
+	}
 	state := State{
+		ClassificationRulesYAML: parameters.ClassificationRulesYAML, ClassificationRulesSHA256: rulesDigest(parameters.ClassificationRulesYAML),
 		ClassificationPolicy: parameters.ClassificationPolicy, ClassificationContexts: parameters.ClassificationContexts,
 		ID:                      envelope.TargetID,
 		Revision:                1,
@@ -156,13 +167,21 @@ func Decode(snapshot command.Snapshot) (State, error) {
 		strings.TrimSpace(state.WorkerID) == "" || strings.TrimSpace(state.SourceStorageID) == "" ||
 		strings.TrimSpace(state.SourceVolumeID) == "" || strings.TrimSpace(state.SourcePhysicalDeviceID) == "" ||
 		strings.TrimSpace(state.ArchiveStorageID) == "" || strings.TrimSpace(state.StartIdempotencyKey) == "" || !validSelectionActor(state.SelectedBy) ||
-		state.CreatedAt.IsZero() || !validStageOwnerships(state.StageOwnerships) {
+		state.CreatedAt.IsZero() || !validStageOwnerships(state.StageOwnerships) || state.ClassificationRulesSHA256 != rulesDigest(state.ClassificationRulesYAML) {
 		return State{}, ErrInvalidArchiveRun
 	}
 	if _, err := state.FolderScope(); err != nil {
 		return State{}, ErrInvalidArchiveRun
 	}
 	return state, nil
+}
+
+func rulesDigest(document string) string {
+	if document == "" {
+		return "" // Runs created before editable rules persisted only the policy version.
+	}
+	hash := sha256.Sum256([]byte(document))
+	return hex.EncodeToString(hash[:])
 }
 
 func validSelectionActor(actor command.Actor) bool {
@@ -194,14 +213,15 @@ func stateChange(envelope command.Envelope, state State) (command.Change, error)
 			EventID:   envelope.CommandID + ":event",
 			EventType: "ArchiveRunCreated",
 			Payload: map[string]any{
-				"worker_id":                 state.WorkerID,
-				"source_storage_id":         state.SourceStorageID,
-				"source_volume_id":          state.SourceVolumeID,
-				"archive_storage_id":        state.ArchiveStorageID,
-				"start_idempotency_key":     state.StartIdempotencyKey,
-				"folder_discovery_revision": state.FolderDiscoveryRevision,
-				"folder_count":              len(state.FolderIDs),
-				"selected_by":               state.SelectedBy.ID,
+				"worker_id":                   state.WorkerID,
+				"source_storage_id":           state.SourceStorageID,
+				"source_volume_id":            state.SourceVolumeID,
+				"archive_storage_id":          state.ArchiveStorageID,
+				"start_idempotency_key":       state.StartIdempotencyKey,
+				"folder_discovery_revision":   state.FolderDiscoveryRevision,
+				"folder_count":                len(state.FolderIDs),
+				"selected_by":                 state.SelectedBy.ID,
+				"classification_rules_sha256": state.ClassificationRulesSHA256,
 			},
 		}},
 	}, nil

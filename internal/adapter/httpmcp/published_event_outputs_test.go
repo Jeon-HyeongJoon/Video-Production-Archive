@@ -23,9 +23,11 @@ import (
 	"videoarchive/internal/application/archiveintake"
 	"videoarchive/internal/application/archiveintakeworkspace"
 	"videoarchive/internal/application/archiveorganization"
+	"videoarchive/internal/application/archivework"
 	"videoarchive/internal/application/workerexecutor"
 	"videoarchive/internal/core/archive"
 	coreintake "videoarchive/internal/core/archiveintake"
+	"videoarchive/internal/core/archivistruntime"
 	"videoarchive/internal/core/asset"
 	"videoarchive/internal/core/command"
 	"videoarchive/internal/core/execution"
@@ -40,8 +42,9 @@ import (
 )
 
 type eventInspector struct {
-	root  *archive.ReadOnlyStorageRoot
-	probe *ffprobe.Inspector
+	root        *archive.ReadOnlyStorageRoot
+	probe       *ffprobe.Inspector
+	assessments map[string]*mediaanalysis.SpeechAssessment
 }
 
 func (a eventInspector) Inspect(ctx context.Context, id string, original asset.OriginalAsset, relative, workerID string) (mediaanalysis.MediaInspection, error) {
@@ -49,7 +52,9 @@ func (a eventInspector) Inspect(ctx context.Context, id string, original asset.O
 	if err != nil {
 		return mediaanalysis.MediaInspection{}, err
 	}
-	return a.probe.Inspect(ctx, ffprobe.Request{InspectionID: id, OriginalAssetID: original.ID, OriginalChecksum: original.Checksum, ResolvedInputPath: name})
+	inspection, err := a.probe.Inspect(ctx, ffprobe.Request{InspectionID: id, OriginalAssetID: original.ID, OriginalChecksum: original.Checksum, ResolvedInputPath: name})
+	inspection.SpeechAssessment = a.assessments[path.Base(relative)]
+	return inspection, err
 }
 
 type publishedEvent struct {
@@ -66,7 +71,19 @@ type publishedEvent struct {
 	Basis            []string `json:"basis"`
 }
 
-func checkPublishedEventOutputs(t *testing.T, folder, secondName, secondRole string) {
+type publishedEventFixture struct {
+	selection   archivistruntime.DriveSelection
+	folder      organization.CoordinatedFolder
+	context     *organization.ListingContext
+	source      *archive.ReadOnlyStorageRoot
+	destination *archive.StorageRoot
+	drives      *archiveintakeworkspace.Service
+	work        *archivework.Service
+	catalog     *sqlitecatalog.Store
+}
+
+func publishTestEvent(t *testing.T, folder, secondName string, assessments map[string]*mediaanalysis.SpeechAssessment) publishedEventFixture {
+	t.Helper()
 	ctx := t.Context()
 	selection := archiveIntakeSelectionFixture(t)
 	selection.FolderIDs = []string{folder}
@@ -87,7 +104,12 @@ func checkPublishedEventOutputs(t *testing.T, folder, secondName, secondRole str
 	for _, f := range []struct{ name, size string }{{secondName, "160x90"}, {"C0001.MP4", "320x180"}} {
 		relative := path.Join(folder, f.name)
 		full := filepath.Join(src, filepath.FromSlash(relative))
-		output, err := exec.CommandContext(ctx, encoder, "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s="+f.size+":r=24", "-t", "1", "-an", "-c:v", "libx264", "-threads", "1", full).CombinedOutput()
+		args := []string{"-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=" + f.size + ":r=24"}
+		if assessments != nil {
+			args = append(args, "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-c:a", "aac")
+		}
+		args = append(args, "-t", "1", "-c:v", "libx264", "-threads", "1", full)
+		output, err := exec.CommandContext(ctx, encoder, args...).CombinedOutput()
 		if err != nil {
 			t.Fatalf("create %s: %v %s", relative, err, output)
 		}
@@ -104,7 +126,7 @@ func checkPublishedEventOutputs(t *testing.T, folder, secondName, secondRole str
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer roots.Close()
+	t.Cleanup(func() { roots.Close() })
 	registry, err := workerexecutor.NewProduction(cfg, roots)
 	if err != nil {
 		t.Fatal(err)
@@ -113,12 +135,12 @@ func checkPublishedEventOutputs(t *testing.T, folder, secondName, secondRole str
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer receipts.Close()
+	t.Cleanup(func() { receipts.Close() })
 	catalog, err := sqlitecatalog.Open(filepath.Join(t.TempDir(), "sources.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer catalog.Close()
+	t.Cleanup(func() { catalog.Close() })
 	inspector, err := ffprobe.NewInspector(probe, "test", selection.WorkerID, ffprobe.OSRunner{})
 	if err != nil {
 		t.Fatal(err)
@@ -127,14 +149,14 @@ func checkPublishedEventOutputs(t *testing.T, folder, secondName, secondRole str
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer root.Close()
+	t.Cleanup(func() { root.Close() })
 	jobs := command.NewMemoryStore(nil)
 	handler, err := job.NewHandler(func() time.Time { return now })
 	if err != nil {
 		t.Fatal(err)
 	}
 	bus := command.NewAuthorizedCreatingExecutor(jobs, func(command.Envelope) error { return nil }, handler.Handle)
-	coordinator, err := archiveorganization.NewCoordinator(catalog, receipts, bus, eventInspector{root, inspector})
+	coordinator, err := archiveorganization.NewCoordinator(catalog, receipts, bus, eventInspector{root, inspector, assessments})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +165,7 @@ func checkPublishedEventOutputs(t *testing.T, folder, secondName, secondRole str
 	if err != nil {
 		t.Fatal(err)
 	}
-	contexts := organization.InspectListing(worker.StorageObservation{DiscoveryState: vocabulary.FolderDiscoveryReady, DiscoveryRevision: rev, Folders: []worker.MediaFolderObservation{listed}})
+	contexts := organization.InspectListing(selection.SourceVolumeID, worker.StorageObservation{DiscoveryState: vocabulary.FolderDiscoveryReady, DiscoveryRevision: rev, Folders: []worker.MediaFolderObservation{listed}})
 	request := archiveorganization.Request{PolicyVersion: organization.DrivePolicyVersion, Contexts: map[string]organization.EventContext{folder: contexts[folder].EventContext}, ArchiveRunID: selection.ArchiveRunID,
 		IdempotencyKey: "inspect", InputRevision: rev, FolderScope: scope, ArchiveStorageID: selection.ArchiveStorageID, ActorID: selection.SelectedBy, StartedAt: now, ExecutionPriority: resource.Immediate,
 		Session: &archiveintake.SessionAccess{Root: root, Session: coreintake.Session{ID: selection.IntakeSessionID, CandidateRevision: selection.CandidateRevision,
@@ -166,12 +188,25 @@ func checkPublishedEventOutputs(t *testing.T, folder, secondName, secondRole str
 		t.Fatal(err)
 	}
 	snapshot = publishFolderSteps(t, registry, state)
-	svc, err := archiveintakeworkspace.New(receipts, command.NewMemoryStore(map[string]command.Snapshot{snapshot.TargetID: snapshot}))
+	ledger := command.NewMemoryStore(map[string]command.Snapshot{snapshot.TargetID: snapshot})
+	svc, err := archiveintakeworkspace.New(receipts, ledger)
 	if err != nil {
 		t.Fatal(err)
 	}
+	work, err := archivework.New(ledger, publicationJobList{}, svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return publishedEventFixture{selection, coordinated, contexts[folder], root, roots.MustRoot(selection.ArchiveStorageID), svc, work, catalog}
+}
+
+func checkPublishedEventOutputs(t *testing.T, folder, secondName, secondRole string) {
+	t.Helper()
+	fix := publishTestEvent(t, folder, secondName, nil)
+	selection, coordinated, root, dest := fix.selection, fix.folder, fix.source, fix.destination
+	d, rev := coordinated.Decision, selection.FolderDiscoveryRevision
 	mcp := holdReviewMCPHandler(t, nil)
-	mcp.drives = svc
+	mcp.drives = fix.drives
 	mcp.archivists = fixtureArchivistRuntime{selection: selection}
 	resp := mcpTestRequest(mcp, http.MethodPost, "/mcp/v1/call", archiveToolCall("OUTPUTS", ToolArchiveRunStatus, `{}`), "secret")
 	var status struct {
@@ -183,7 +218,6 @@ func checkPublishedEventOutputs(t *testing.T, folder, secondName, secondRole str
 	if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &status) != nil {
 		t.Fatal(resp.Body.String())
 	}
-	dest := roots.MustRoot(selection.ArchiveStorageID)
 	raw, err := dest.ReadFile("archive-catalog.csv")
 	if err != nil {
 		t.Fatal(err)
@@ -203,10 +237,13 @@ func checkPublishedEventOutputs(t *testing.T, folder, secondName, secondRole str
 			fields[k] = record[i]
 		}
 		id, video := fields["archive_package_id"], fields["result_video_path"]
-		metadataPath := path.Join(path.Dir(video), ".archive-package.json")
+		metadataPath := strings.TrimSuffix(video, ".mp4") + ".json"
 		raw, err := dest.ReadFile(metadataPath)
-		var doc archivebundle.CompactDocument
-		if err != nil || json.Unmarshal(raw, &doc) != nil || len(doc.Sources) != 1 || doc.VideoPath != video || doc.PackageID != id || doc.ManifestDigest != fields["manifest_digest"] || doc.DecisionID != d.ID {
+		var doc struct {
+			archivebundle.Metadata
+			Files []archivebundle.CompactFile `json:"files"`
+		}
+		if err != nil || json.Unmarshal(raw, &doc) != nil || len(doc.Sources) != 1 || doc.VideoPath != video || doc.PackageID != id || doc.LayoutVersion != archive.PackageLayoutEventFolder || doc.DecisionID != d.ID {
 			t.Fatalf("catalog/metadata mismatch for %s: %s %v", id, raw, err)
 		}
 		if len(id) < 12 {
@@ -228,13 +265,10 @@ func checkPublishedEventOutputs(t *testing.T, folder, secondName, secondRole str
 			input.RenderSelection == nil || input.RenderSelection.Role != expectedRole || input.RenderSelection.ProfileReference != expectedProfile || expectedProfile != fields["profile_reference"] || doc.ProfileReference != fields["profile_reference"] {
 			t.Fatal(input, source, fields, err)
 		}
-		preview, err := archive.PreviewFlatPackage(doc.ArchiveDate, folder, []string{path.Base(input.RelativePath)}, 1)
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := path.Join(strings.Replace(preview.FirstIndividualDirectoryPattern, "XXXXXXXXXXXX", id[len(id)-12:], 1), preview.FirstIndividualVideoFileName)
+		preview := fix.context.Placement.Output(folder, input.RelativePath)
+		want := path.Join(preview.Directory, preview.Video)
 		size, videoSHA, err := dest.FileSHA256(video)
-		if err != nil || size <= 0 || want != video || len(doc.Revisions) != 1 || !slices.ContainsFunc(doc.Revisions[0].Files, func(f archivebundle.CompactFile) bool {
+		if err != nil || size <= 0 || want != video || doc.Revision != 1 || !slices.ContainsFunc(doc.Files, func(f archivebundle.CompactFile) bool {
 			return f.Path == path.Base(video) && f.Checksum == videoSHA && f.Size == size
 		}) {
 			t.Fatalf("unverified published video %q (%s): %v", video, videoSHA, err)
@@ -250,7 +284,7 @@ func checkPublishedEventOutputs(t *testing.T, folder, secondName, secondRole str
 		}
 		_, metadataSHA, err := dest.FileSHA256(metadataPath)
 		publishProof := "verification://organize_media/" + id + "/" + metadataSHA
-		if err != nil || o.ManifestChecksum != metadataSHA || !slices.Contains(o.Basis, publishProof) || !slices.Contains(o.Basis, metadataPath) {
+		if err != nil || metadataSHA != fields["manifest_digest"] || o.ManifestChecksum != metadataSHA || !slices.Contains(o.Basis, publishProof) || !slices.Contains(o.Basis, metadataPath) {
 			t.Fatalf("package proof: %+v %v", o, err)
 		}
 		var proofs int

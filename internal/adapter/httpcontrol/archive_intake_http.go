@@ -23,7 +23,12 @@ import (
 )
 
 func (handler *Handler) archiveIntakeProjection(writer http.ResponseWriter, request *http.Request) {
-	views, err := handler.drives.Projection(request.Context())
+	folderOnly := request.URL.Query().Get("view") == "folders"
+	read := handler.drives.Projection
+	if folderOnly {
+		read = handler.drives.FolderInventory
+	}
+	views, err := read(request.Context())
 	if err != nil {
 		writeError(writer, http.StatusInternalServerError, "QUERY_FAILED")
 		return
@@ -31,6 +36,7 @@ func (handler *Handler) archiveIntakeProjection(writer http.ResponseWriter, requ
 	header := request.Header.Get("X-Archive-Inventory")
 	writer.Header().Add("Vary", "X-Archive-Inventory")
 	writer.Header().Set("Cache-Control", "no-store")
+	compact := folderOnly || header != ""
 	known := map[string]string{}
 	if header != "" && json.Unmarshal([]byte(header), &known) != nil {
 		writeError(writer, http.StatusBadRequest, "INVALID_INVENTORY_TOKEN")
@@ -48,7 +54,7 @@ func (handler *Handler) archiveIntakeProjection(writer http.ResponseWriter, requ
 			WorkerID: value.WorkerID, SourceVolumeID: value.SourceVolumeID,
 			SourceStorageID:  value.SourceStorageID,
 			ArchiveStorageID: value.ArchiveStorageID, State: value.State, ArchiveRunState: value.ArchiveRunState,
-			InputRevision: value.InputRevision, FileCount: value.FileCount, FolderCount: value.FolderCount,
+			InputRevision: value.InputRevision, FileCount: value.FileCount, FileCountUnknown: value.FileCountUnknown, FolderCount: value.FolderCount,
 			StageOneRemaining: value.StageOneRemaining, StageTwoRemaining: value.StageTwoRemaining,
 			HoldCount: value.HoldCount, EligibleTranscriptionCount: value.EligibleTranscriptionCount,
 			CatalogCountUnknown: value.CatalogCountUnknown, CatalogRowCount: value.CatalogRowCount, CatalogUpdatedAt: value.CatalogUpdatedAt,
@@ -74,16 +80,16 @@ func (handler *Handler) archiveIntakeProjection(writer http.ResponseWriter, requ
 				CapacityBytes: candidate.CapacityBytes, FreeBytes: candidate.FreeBytes,
 			})
 		}
-		projected.ScopeIsInventory = header != "" && value.ArchiveRunID == "" && len(value.DiscoveredFolders) > 0 && reflect.DeepEqual(value.Folders, value.DiscoveredFolders)
+		projected.ScopeIsInventory = compact && value.ArchiveRunID == "" && len(value.DiscoveredFolders) > 0 && reflect.DeepEqual(value.Folders, value.DiscoveredFolders)
 		if !projected.ScopeIsInventory {
 			for _, folder := range value.Folders {
-				projected.Folders = append(projected.Folders, dashboardFolder(folder, header != ""))
+				projected.Folders = append(projected.Folders, dashboardFolder(folder, compact))
 			}
 		}
 		for _, folder := range value.DiscoveredFolders {
-			projected.DiscoveredFolders = append(projected.DiscoveredFolders, dashboardFolder(folder, header != ""))
+			projected.DiscoveredFolders = append(projected.DiscoveredFolders, dashboardFolder(folder, compact))
 		}
-		if header != "" {
+		if compact {
 			projected.DiscoveredDirectories = nil
 			if value.FolderDiscoveryState == vocabulary.FolderDiscoveryReady && value.ConnectionState == vocabulary.VolumeConnected && value.FolderDiscoveryRevision > 0 && len(projected.DiscoveredFolders) > 0 {
 				hash := sha256.New()
@@ -139,8 +145,10 @@ func (handler *Handler) archiveFolderFiles(writer http.ResponseWriter, request *
 		var files []archiveintakeworkspace.SourceVideoView
 		decision, found := "", false
 		var previewDate string
+		var selectedFolder archiveintakeworkspace.FolderView
 		for _, folder := range drive.DiscoveredFolders {
 			if folder.Folder == q.Get("folder") {
+				selectedFolder = folder
 				files, found = folder.Videos, true
 				previewDate = folder.ExpectedResult.ArchiveDate
 				break
@@ -169,6 +177,11 @@ func (handler *Handler) archiveFolderFiles(writer http.ResponseWriter, request *
 			}
 			entries := make([]entry, 0, len(files))
 			for _, file := range files {
+				if selectedFolder.Placement != nil && selectedFolder.EventPreview != nil {
+					preview := selectedFolder.Placement.Output(selectedFolder.Folder, file.RelativePath)
+					entries = append(entries, entry{preview.Directory, preview.Video})
+					continue
+				}
 				preview, err := archive.PreviewFlatPackage(previewDate, q.Get("folder"), []string{file.FileName}, 1)
 				if err != nil {
 					writeError(writer, http.StatusConflict, "PREVIEW_UNAVAILABLE")
@@ -196,6 +209,9 @@ func projectTranscriptQualities(values []archiveintakeworkspace.TranscriptQualit
 			reasons = append(reasons, string(reason))
 		}
 		qualities = append(qualities, transcriptQualityView{
+			UndecodableTextCount: quality.UndecodableTextCount, UndecodablePositionsMillis: append([]int64(nil), quality.UndecodablePositionsMillis...),
+			UnresolvedTimingCount: quality.UnresolvedTimingCount, UnresolvedPositionsMillis: append([]int64(nil), quality.UnresolvedPositionsMillis...),
+			RepeatedRunCount: quality.RepeatedRunCount, RepeatedPositionsMillis: append([]int64(nil), quality.RepeatedPositionsMillis...),
 			TranscriptID: quality.TranscriptID, OriginalAssetID: quality.OriginalAssetID,
 			State: string(quality.State), Reasons: reasons, DurationMillis: quality.DurationMillis,
 			SegmentCount: quality.SegmentCount, TextCharacterCount: quality.TextCharacterCount,
@@ -224,11 +240,12 @@ func projectDriveFolder(folder archiveintakeworkspace.FolderView) driveFolderVie
 		})
 	}
 	projected := driveFolderView{
-		NoiseReview:            folder.NoiseReview,
-		ClassificationEvidence: folder.ClassificationEvidence, EventPreview: folder.EventPreview, CopyCandidates: folder.CopyCandidates, SourceRole: folder.SourceRole, Folder: folder.Folder, DecisionID: folder.DecisionID, InputRevision: folder.InputRevision,
+		NoiseReview:               folder.NoiseReview,
+		ClassificationRulesSHA256: folder.ClassificationRulesSHA256,
+		ClassificationEvidence:    folder.ClassificationEvidence, EventPreview: folder.EventPreview, CopyCandidates: folder.CopyCandidates, SourceRole: folder.SourceRole, Folder: folder.Folder, DecisionID: folder.DecisionID, InputRevision: folder.InputRevision,
 		DecisionSequence: folder.DecisionSequence, Disposition: string(folder.Disposition),
 		ProfileReference: folder.ProfileReference, HoldReasons: holdReasons, WorkOptions: workOptions, Videos: projectSourceVideos(folder.Videos), VideoCount: folder.VideoCount,
-		EstimatedOutputBytes: folder.EstimatedOutputBytes, JobID: folder.JobID,
+		VideoCountUnknown: folder.VideoCountUnknown, EstimatedOutputBytes: folder.EstimatedOutputBytes, JobID: folder.JobID,
 		TranscriptionJobID: folder.TranscriptionJobID, CurrentStepID: folder.CurrentStepID,
 		StepState: string(folder.StepState), Stages: stages, ArchivePackageID: folder.ArchivePackageID,
 		ArchiveDate: folder.ArchiveDate, ArchiveDisplayName: folder.ArchiveDisplayName,
@@ -280,6 +297,7 @@ func (handler *Handler) overrideArchiveIntakeDecision(writer http.ResponseWriter
 		return
 	}
 	principal, _ := request.Context().Value(principalContextKey{}).(security.Principal)
+	bindMutationCommand(writer, payload.CommandID)
 	decision, err := handler.drives.Override(request.Context(), archiveintakeworkspace.OverrideCommand{
 		CommandID: payload.CommandID, DecisionID: payload.DecisionID, IdempotencyKey: payload.IdempotencyKey,
 		ArchiveRunID: payload.ArchiveRunID, WorkspaceDriveID: request.PathValue("workspaceDriveID"), Folder: payload.Folder,

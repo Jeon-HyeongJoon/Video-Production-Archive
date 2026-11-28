@@ -6,6 +6,8 @@ This repository treats requirements, ontology, tests, and Core contracts as one 
 
 Each feature lead owns the performance of their area and decides when its work is complete against agreed acceptance criteria. The coordinating agent acts as development PM and owns defects at feature boundaries, end-to-end performance, integration acceptance, and release readiness.
 
+The PM delegates implementation and module-level verification to the feature owner before editing feature code. For an area without a standing owner, assign a temporary owner for the change and identify that assignment in the handoff.
+
 | Development lead | Quality responsibility |
 | --- | --- |
 | FFmpeg and rendering | Reproduce decoding and encoding failures, verify render profiles, markers, QC, and retry behavior. |

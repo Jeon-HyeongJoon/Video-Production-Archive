@@ -10,7 +10,7 @@ import {
   label, stageSignal, stateSignal, activeStates, humanWait, formatCount, formatBytes, formatSize, shortTime, clockTime, mutation, newID,
 } from "../core.js";
 import {
-  store, ui, stale, refresh, driveView, folderKey, folderProblem, folderState, folderSignal, folderProgress, openDriveProblems,
+  store, loaded, ui, mutationsLocked, refresh, driveView, folderKey, folderProblem, folderState, folderSignal, folderProgress, openDriveProblems,
   drivePhase, driveName, driveProgress, driveConnection, folderDiscoveryText, isRunning, jobDetail, openNewWork, driveOutcome,
 } from "../store.js";
 import { DiagnoseFailure } from "../agent.js";
@@ -191,11 +191,12 @@ function progressHover(current) {
   const folders = current.folders || [];
   const transcribed = folders.filter((folder) => folder.transcription_job_id && folder.step_state === "COMPLETED").length;
   const bytes = folders.reduce((sum, folder) => sum + (folder.estimated_output_bytes || 0), 0);
+  const total = current.file_count_unknown ? "미확정" : formatCount(progress.total);
   return [
-    `최근 작업 보관 ${formatCount(progress.stored)} / ${formatCount(progress.total)} 영상`,
+    `최근 작업 보관 ${formatCount(progress.stored)} / ${total} 영상`,
     `최근 작업 폴더 ${progress.storedFolders} / ${progress.folders}${transcribed ? ` · 자막·텍스트 ${transcribed} 폴더` : ""}`,
     `전체 발견 ${formatCount(progress.discoveredFolders)} 폴더`,
-    `작업 범위 r${current.input_revision} 고정 · ${folders.length} 폴더 · ${formatCount(progress.total)} 영상 · ${formatBytes(bytes)}`,
+    `작업 범위 r${current.input_revision} 고정 · ${folders.length} 폴더 · ${total} 영상 · ${formatBytes(bytes)}`,
     current.catalog_row_count || current.catalog_count_unknown || current.archive_run_state === "COMPLETED" ? `CSV ${catalogRecord(current)}` : "",
   ].filter(Boolean).join("\n");
 }
@@ -283,10 +284,10 @@ function HoldDecision({ drive: current, folder, open }) {
       </details><p>선택은 이 폴더의 영상 전체에 적용됩니다. 이번 작업에서 제외해도 원본은 보존됩니다.</p>
     </div>`}
     ${available.length ? html`<div class="seg plain-seg hold-choices" role="group" aria-label="처리 방법 선택">
-      ${available.map(([value, text]) => html`<button type="button" key=${value} data-choice=${value} aria-pressed=${chosen === value ? "true" : "false"} disabled=${pending || stale.value}
+      ${available.map(([value, text]) => html`<button type="button" key=${value} data-choice=${value} aria-pressed=${chosen === value ? "true" : "false"} disabled=${pending || mutationsLocked.value}
         onClick=${() => { ui.hold.value = { key: choiceKey, choice: value }; }}>${text}</button>`)}
     </div>` : html`<span class="muted">선택 가능한 작업 없음</span>`}
-    <button type="button" class="btn primary" id=${open ? "hold-submit" : null} data-action="hold" disabled=${!chosen || pending || stale.value} onClick=${submit}>${pending ? "적용 중…" : "선택한 방식으로 처리"}</button>
+    <button type="button" class="btn primary" id=${open ? "hold-submit" : null} data-action="hold" disabled=${!chosen || pending || mutationsLocked.value} onClick=${submit}>${pending ? "적용 중…" : "선택한 방식으로 처리"}</button>
   </div>`;
 }
 
@@ -296,6 +297,7 @@ export function TranscriptQuality({ qualities }) {
     ${reviews.map((quality) => html`<div class="quality" key=${quality.transcript_id} data-transcript-id=${quality.transcript_id}>
       <code>${quality.transcript_id}</code>
       <span class="reasons">${(quality.reasons || []).map((reason) => label("transcriptQuality", reason)).join(" · ")}</span>
+      ${[[quality.undecodable_text_count, quality.undecodable_positions_millis, "문구 판독 필요"], [quality.unresolved_timing_count, quality.unresolved_positions_millis, "표시 구간 미확정"], [quality.repeated_run_count, quality.repeated_positions_millis, "반복 시작"]].filter(([n]) => n > 0).map(([n, times, title]) => html`<span class="metrics num" key=${title}>${title} ${formatCount(n)}건 · ${times.map(ms => (ms / 1000).toFixed(2) + "초").join(", ")}</span>`)}
       <span class="metrics num">${(quality.duration_millis / 1000).toFixed(1)}초 · ${formatCount(quality.segment_count)}구간 · ${formatCount(quality.text_character_count)}자</span>
     </div>`)}
   </div></div>`;
@@ -309,7 +311,7 @@ export function RedoFolder({ drive: current, folder }) {
     openNewWork(current.workspace_drive_id, [folder], current.archive_storage_id || "");
     go("#/create");
   };
-  return html`<button type="button" class="btn" data-action="redo" disabled=${running || stale.value} title=${running ? "현재 작업 종료 후 가능" : ""} onClick=${redo}>이 폴더 다시 처리</button>`;
+  return html`<button type="button" class="btn" data-action="redo" disabled=${running || mutationsLocked.value} title=${running ? "현재 작업 종료 후 가능" : ""} onClick=${redo}>이 폴더 다시 처리</button>`;
 }
 
 function FaultBody({ drive: current, folder, problem }) {
@@ -460,7 +462,7 @@ function FolderDetail({ folder, current, driveID }) {
   return html`<div class="folder-detail" id=${current ? "folder-detail" : null} data-folder-id=${folder.folder}>
     <div class="detail-line">
       <b class="detail-meta" title=${[trace, formatBytes(folder.estimated_output_bytes)].filter(Boolean).join("\n")}>${archiveResult || (folder.job_id ? `작업 ${folder.job_id}` : "원본 기록")}</b>
-      <span class="detail-facts num muted">${folder.disposition ? label("disposition", folder.disposition) : "미처리"} · ${formatCount(folder.video_count)} 영상 · ${formatBytes(folder.estimated_output_bytes)}</span>
+      <span class="detail-facts num muted">${folder.disposition ? label("disposition", folder.disposition) : loaded.drives.value ? "미처리" : "처리 기록 조회 중"} · ${formatCount(folder.inventory_video_count ?? folder.video_count)} 영상 · ${formatBytes(folder.estimated_output_bytes)}</span>
       ${folder.archive_state || folder.can_add_transcription || (folder.transcription_job_id && folder.step_state === "COMPLETED") ? html`<span class="detail-notes">
         ${folder.archive_state ? archiveBadge(folder.archive_state) : null}
         ${folder.can_add_transcription ? html`<span class="note-tag folder-note">자막·텍스트 자동 시작 대상</span>` : null}
@@ -494,12 +496,13 @@ function FolderRow({ driveID, name, index, sizer }) {
   const problem = folderProblem(folder);
   const state = folderState(folder);
   const signal = folderSignal(folder);
+  const videos = formatCount(folder.inventory_video_count ?? folder.video_count);
   const word = problem
     ? html`<span class="status-text" data-signal=${problem.signal} data-wait-reason=${problem.reason || null}>${problem.word}</span>`
-    : folder.archive_state ? null : html`<span class="folder-word" data-signal=${state.signal}>${folder.job_id || folder.disposition ? state.word : `${formatCount(folder.video_count)} 영상`}</span>`;
+    : folder.archive_state ? null : html`<span class="folder-word" data-signal=${state.signal}>${folder.job_id || folder.disposition ? state.word : `${videos} 영상`}</span>`;
   return html`<div class="frow" data-index=${index} ref=${sizer ? (element) => element && sizer.current?.observe(element) : null}>
     <button type="button" class="folder-row" data-folder-id=${name} data-signal=${signal} aria-expanded=${open ? "true" : "false"}
-      title=${`${label("disposition", folder.disposition)} · ${formatCount(folder.video_count)} 영상`}
+      title=${`${label("disposition", folder.disposition)} · ${videos} 영상`}
       onClick=${() => batch(() => { ui.openFolder.value = open ? "" : name; ui.openSteps.value = ""; })}>
       <span class="folder-name">${name}</span>
       <span class="folder-state"><${StatusIcon} kind=${signal} />${word}${folder.archive_state ? archiveBadge(folder.archive_state) : null}</span>
@@ -722,9 +725,10 @@ export function DriveScreen({ id }) {
   const current = driveView(id);
   const problems = openDriveProblems(current);
   useOpenProblem(current, problems);
-  if (!current) return html`<div class="page-head"><div class="page-title"><h1 id="drive-title">${id}</h1></div></div><${Empty} text="드라이브 없음" />`;
+  if (!current) return html`<div class="page-head"><div class="page-title"><h1 id="drive-title">${id}</h1></div></div><${Empty} text=${loaded.drives.value ? "드라이브 없음" : "드라이브 확인 중…"} />`;
+  const historyReady = loaded.drives.value;
   const worker = store.workers.value.find((item) => item.worker_id === current.worker_id);
-  const hover = `${current.worker_id} ${label("worker", worker?.state)} · → ${current.archive_storage_id || "저장 위치 미선택"} · ${current.archive_run_id || "작업 없음"} · r${current.input_revision} · ${formatCount(current.folder_count)} 폴더 · ${formatCount(current.file_count)} 영상`;
+  const hover = historyReady ? `${current.worker_id} ${label("worker", worker?.state)} · → ${current.archive_storage_id || "저장 위치 미선택"} · ${current.archive_run_id || "작업 없음"} · r${current.input_revision} · ${formatCount(current.folder_count)} 폴더 · 영상 ${current.file_count_unknown ? "미확정" : formatCount(current.file_count)}` : folderDiscoveryText(current);
   const runHref = current.archive_run_id ? `#/runs/${encodeURIComponent(current.archive_run_id)}` : "";
   return [
     html`<${Crumbs} key="crumbs" items=${[["장비·에이전트", "#/connections"], [driveName(current)]]} />`,
@@ -732,11 +736,11 @@ export function DriveScreen({ id }) {
       <div class="page-title"><h1 id="drive-title" class=${titleShared(route.value.full) ? "shared" : null} title=${hover}>${driveName(current)}</h1></div>
       <div class="page-actions">
         ${runHref ? html`<a class="btn" href=${runHref}>최근 작업 보기</a>` : null}
-        ${!current.archive_run_id && current.connection_state === "CONNECTED"
+        ${historyReady && !current.archive_run_id && current.connection_state === "CONNECTED"
           ? html`<button type="button" class="btn" id="open-new-work" onClick=${() => { openNewWork(current.workspace_drive_id); go("#/create"); }}>이 드라이브 처리</button>` : null}
       </div>
     </div>`,
-    html`<${DriveOverview} key="overview" drive=${current} id="drive-overview" progressID="drive-progress" />`,
+    historyReady ? html`<${DriveOverview} key="overview" drive=${current} id="drive-overview" progressID="drive-progress" />` : null,
     html`<${StatusLine} key="status" />`,
     html`<${ProxyInventory} key=${id} drive=${current} />`,
     html`<${Problems} key="problems" drive=${current} items=${problems} />`,

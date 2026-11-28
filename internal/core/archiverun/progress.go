@@ -52,8 +52,7 @@ func EvaluateTranscriptionGate(folders []FolderProgress) (TranscriptionGate, err
 		default:
 			result.RemainingWork++
 		}
-		if folder.Stored && folder.TranscriptionEligible && folder.StageOne == workflow.Completed &&
-			(folder.Disposition == vocabulary.OrganizationAsIs || folder.Disposition == vocabulary.OrganizationRenderRecordings) {
+		if folder.Stored && folder.TranscriptionEligible && folder.StageOne == workflow.Completed && folder.Disposition.ProducesMedia() {
 			result.EligibleFolderIDs = append(result.EligibleFolderIDs, folder.FolderID)
 		}
 	}

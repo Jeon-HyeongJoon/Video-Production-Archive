@@ -134,6 +134,7 @@ type driveView struct {
 	ArchiveRunState            string                        `json:"archive_run_state"`
 	InputRevision              uint64                        `json:"input_revision"`
 	FileCount                  int                           `json:"file_count"`
+	FileCountUnknown           bool                          `json:"file_count_unknown,omitempty"`
 	FolderCount                int                           `json:"folder_count"`
 	StageOneRemaining          int                           `json:"stage_one_remaining"`
 	StageTwoRemaining          int                           `json:"stage_two_remaining"`
@@ -182,36 +183,38 @@ type driveStorageView struct {
 }
 
 type driveFolderView struct {
-	FilesDeferred          bool                                 `json:"files_deferred,omitempty"`
-	NoiseReview            *organization.NoiseReview            `json:"noise_review,omitempty"`
-	ClassificationEvidence *organization.ClassificationEvidence `json:"classification_evidence,omitempty"`
-	EventPreview           *organization.EventPreview           `json:"event_preview,omitempty"`
-	CopyCandidates         []string                             `json:"copy_candidates,omitempty"`
-	SourceRole             *organization.SourceRoleEvidence     `json:"source_role,omitempty"`
-	Folder                 string                               `json:"folder"`
-	DecisionID             string                               `json:"decision_id"`
-	InputRevision          uint64                               `json:"input_revision"`
-	DecisionSequence       uint64                               `json:"decision_sequence"`
-	Disposition            string                               `json:"disposition"`
-	ProfileReference       string                               `json:"profile_reference,omitempty"`
-	HoldReasons            []string                             `json:"hold_reasons"`
-	WorkOptions            []driveWorkOptionView                `json:"work_options"`
-	Videos                 []driveSourceVideoView               `json:"videos"`
-	VideoCount             int                                  `json:"video_count"`
-	EstimatedOutputBytes   uint64                               `json:"estimated_output_bytes"`
-	ExpectedResult         *driveExpectedResultView             `json:"expected_result,omitempty"`
-	JobID                  string                               `json:"job_id,omitempty"`
-	TranscriptionJobID     string                               `json:"transcription_job_id,omitempty"`
-	CurrentStepID          string                               `json:"current_step_id"`
-	StepState              string                               `json:"step_state"`
-	Stages                 []driveStageView                     `json:"stages"`
-	ArchivePackageID       string                               `json:"archive_package_id,omitempty"`
-	ArchiveDate            string                               `json:"archive_date,omitempty"`
-	ArchiveDisplayName     string                               `json:"archive_display_name,omitempty"`
-	ArchiveVideoFileName   string                               `json:"archive_video_file_name,omitempty"`
-	ArchiveState           string                               `json:"archive_state,omitempty"`
-	CanAddTranscription    bool                                 `json:"can_add_transcription"`
-	TranscriptQualities    []transcriptQualityView              `json:"transcript_qualities"`
+	ClassificationRulesSHA256 string                               `json:"classification_rules_sha256,omitempty"`
+	FilesDeferred             bool                                 `json:"files_deferred,omitempty"`
+	NoiseReview               *organization.NoiseReview            `json:"noise_review,omitempty"`
+	ClassificationEvidence    *organization.ClassificationEvidence `json:"classification_evidence,omitempty"`
+	EventPreview              *organization.EventPreview           `json:"event_preview,omitempty"`
+	CopyCandidates            []string                             `json:"copy_candidates,omitempty"`
+	SourceRole                *organization.SourceRoleEvidence     `json:"source_role,omitempty"`
+	Folder                    string                               `json:"folder"`
+	DecisionID                string                               `json:"decision_id"`
+	InputRevision             uint64                               `json:"input_revision"`
+	DecisionSequence          uint64                               `json:"decision_sequence"`
+	Disposition               string                               `json:"disposition"`
+	ProfileReference          string                               `json:"profile_reference,omitempty"`
+	HoldReasons               []string                             `json:"hold_reasons"`
+	WorkOptions               []driveWorkOptionView                `json:"work_options"`
+	Videos                    []driveSourceVideoView               `json:"videos"`
+	VideoCount                int                                  `json:"video_count"`
+	VideoCountUnknown         bool                                 `json:"video_count_unknown,omitempty"`
+	EstimatedOutputBytes      uint64                               `json:"estimated_output_bytes"`
+	ExpectedResult            *driveExpectedResultView             `json:"expected_result,omitempty"`
+	JobID                     string                               `json:"job_id,omitempty"`
+	TranscriptionJobID        string                               `json:"transcription_job_id,omitempty"`
+	CurrentStepID             string                               `json:"current_step_id"`
+	StepState                 string                               `json:"step_state"`
+	Stages                    []driveStageView                     `json:"stages"`
+	ArchivePackageID          string                               `json:"archive_package_id,omitempty"`
+	ArchiveDate               string                               `json:"archive_date,omitempty"`
+	ArchiveDisplayName        string                               `json:"archive_display_name,omitempty"`
+	ArchiveVideoFileName      string                               `json:"archive_video_file_name,omitempty"`
+	ArchiveState              string                               `json:"archive_state,omitempty"`
+	CanAddTranscription       bool                                 `json:"can_add_transcription"`
+	TranscriptQualities       []transcriptQualityView              `json:"transcript_qualities"`
 }
 
 type driveExpectedResultView struct {
@@ -242,13 +245,19 @@ type driveWorkOptionView struct {
 }
 
 type transcriptQualityView struct {
-	TranscriptID       string   `json:"transcript_id"`
-	OriginalAssetID    string   `json:"original_asset_id,omitempty"`
-	State              string   `json:"state"`
-	Reasons            []string `json:"reasons"`
-	DurationMillis     int64    `json:"duration_millis"`
-	SegmentCount       int      `json:"segment_count"`
-	TextCharacterCount int      `json:"text_character_count"`
+	UndecodableTextCount       int      `json:"undecodable_text_count,omitempty"`
+	UndecodablePositionsMillis []int64  `json:"undecodable_positions_millis,omitempty"`
+	UnresolvedTimingCount      int      `json:"unresolved_timing_count,omitempty"`
+	UnresolvedPositionsMillis  []int64  `json:"unresolved_positions_millis,omitempty"`
+	RepeatedRunCount           int      `json:"repeated_run_count,omitempty"`
+	RepeatedPositionsMillis    []int64  `json:"repeated_positions_millis,omitempty"`
+	TranscriptID               string   `json:"transcript_id"`
+	OriginalAssetID            string   `json:"original_asset_id,omitempty"`
+	State                      string   `json:"state"`
+	Reasons                    []string `json:"reasons"`
+	DurationMillis             int64    `json:"duration_millis"`
+	SegmentCount               int      `json:"segment_count"`
+	TextCharacterCount         int      `json:"text_character_count"`
 }
 
 type driveStageView struct {
@@ -322,21 +331,22 @@ type actionCardScope struct {
 }
 
 type stepView struct {
-	ID                     string                         `json:"id"`
-	State                  string                         `json:"state"`
-	Progress               float64                        `json:"progress"`
-	ExecutorKind           string                         `json:"executor_kind"`
-	ActorID                string                         `json:"actor_id,omitempty"`
-	WorkerID               string                         `json:"worker_id,omitempty"`
-	WaitReason             string                         `json:"wait_reason,omitempty"`
-	ErrorClass             string                         `json:"error_class,omitempty"`
-	LogReference           string                         `json:"log_reference,omitempty"`
-	LastEventAt            time.Time                      `json:"last_event_at"`
-	DependencyIDs          []string                       `json:"dependency_ids"`
-	ProgressHistoryOmitted uint64                         `json:"progress_history_omitted,omitempty"`
-	Items                  *archiveworkspace.ItemProgress `json:"items,omitempty"`
-	ProgressEvidence       []corejob.StepProgressEvidence `json:"progress_evidence,omitempty"`
-	FailureEvidence        []corejob.StepFailureEvidence  `json:"failure_evidence,omitempty"`
+	Intervals              []archiveworkspace.StepInterval `json:"observed_intervals,omitempty"`
+	ID                     string                          `json:"id"`
+	State                  string                          `json:"state"`
+	Progress               float64                         `json:"progress"`
+	ExecutorKind           string                          `json:"executor_kind"`
+	ActorID                string                          `json:"actor_id,omitempty"`
+	WorkerID               string                          `json:"worker_id,omitempty"`
+	WaitReason             string                          `json:"wait_reason,omitempty"`
+	ErrorClass             string                          `json:"error_class,omitempty"`
+	LogReference           string                          `json:"log_reference,omitempty"`
+	LastEventAt            time.Time                       `json:"last_event_at"`
+	DependencyIDs          []string                        `json:"dependency_ids"`
+	ProgressHistoryOmitted uint64                          `json:"progress_history_omitted,omitempty"`
+	Items                  *archiveworkspace.ItemProgress  `json:"items,omitempty"`
+	ProgressEvidence       []corejob.StepProgressEvidence  `json:"progress_evidence,omitempty"`
+	FailureEvidence        []corejob.StepFailureEvidence   `json:"failure_evidence,omitempty"`
 }
 
 type archivistActionView struct {
@@ -369,6 +379,7 @@ type workSummaryView struct {
 	WorkID              string                         `json:"work_id"`
 	Kind                string                         `json:"kind"`
 	State               string                         `json:"state"`
+	WaitReason          string                         `json:"wait_reason,omitempty"`
 	CreatedAt           time.Time                      `json:"created_at"`
 	LastEventAt         time.Time                      `json:"last_event_at"`
 	WorkerID            string                         `json:"worker_id,omitempty"`
@@ -377,6 +388,7 @@ type workSummaryView struct {
 	ArchiveStorageID    string                         `json:"archive_storage_id,omitempty"`
 	FolderCount         int                            `json:"folder_count"`
 	VideoCount          int                            `json:"video_count"`
+	VideoCountUnknown   bool                           `json:"video_count_unknown,omitempty"`
 	HoldCount           int                            `json:"hold_count"`
 	ResultCount         int                            `json:"result_count"`
 	ChildJobCount       int                            `json:"child_job_count"`
@@ -411,34 +423,37 @@ type workFailureView struct {
 }
 
 type jobVideoInfoView struct {
-	OriginalAssetID      string    `json:"original_asset_id"`
-	OriginalName         string    `json:"original_name"`
-	RelativePath         string    `json:"relative_path"`
-	Checksum             string    `json:"checksum"`
-	SourceCreatedAt      time.Time `json:"source_created_at"`
-	DurationMillis       int64     `json:"duration_millis"`
-	SizeBytes            int64     `json:"size_bytes"`
-	Container            string    `json:"container"`
-	BitRateBPS           int64     `json:"bitrate_bps"`
-	VideoCodec           string    `json:"video_codec"`
-	VideoProfile         string    `json:"video_profile"`
-	Width                int       `json:"width"`
-	Height               int       `json:"height"`
-	FrameRateNumerator   int64     `json:"frame_rate_numerator"`
-	FrameRateDenominator int64     `json:"frame_rate_denominator"`
-	VideoPixelFormat     string    `json:"video_pixel_format"`
-	VideoBitRateBPS      int64     `json:"video_bitrate_bps"`
-	AudioCodec           string    `json:"audio_codec"`
-	AudioProfile         string    `json:"audio_profile"`
-	AudioBitRateBPS      int64     `json:"audio_bitrate_bps"`
-	AudioSampleRateHz    int       `json:"audio_sample_rate_hz"`
-	AudioChannels        int       `json:"audio_channels"`
-	AudioChannelLayout   string    `json:"audio_channel_layout"`
-	ProfileReference     string    `json:"profile_reference"`
+	SpeechAssessment     *archivework.SpeechEvidence `json:"speech_assessment,omitempty"`
+	InspectionID         string                      `json:"inspection_id,omitempty"`
+	OriginalAssetID      string                      `json:"original_asset_id"`
+	OriginalName         string                      `json:"original_name"`
+	RelativePath         string                      `json:"relative_path"`
+	Checksum             string                      `json:"checksum"`
+	SourceCreatedAt      time.Time                   `json:"source_created_at"`
+	DurationMillis       int64                       `json:"duration_millis"`
+	SizeBytes            int64                       `json:"size_bytes"`
+	Container            string                      `json:"container"`
+	BitRateBPS           int64                       `json:"bitrate_bps"`
+	VideoCodec           string                      `json:"video_codec"`
+	VideoProfile         string                      `json:"video_profile"`
+	Width                int                         `json:"width"`
+	Height               int                         `json:"height"`
+	FrameRateNumerator   int64                       `json:"frame_rate_numerator"`
+	FrameRateDenominator int64                       `json:"frame_rate_denominator"`
+	VideoPixelFormat     string                      `json:"video_pixel_format"`
+	VideoBitRateBPS      int64                       `json:"video_bitrate_bps"`
+	AudioCodec           string                      `json:"audio_codec"`
+	AudioProfile         string                      `json:"audio_profile"`
+	AudioBitRateBPS      int64                       `json:"audio_bitrate_bps"`
+	AudioSampleRateHz    int                         `json:"audio_sample_rate_hz"`
+	AudioChannels        int                         `json:"audio_channels"`
+	AudioChannelLayout   string                      `json:"audio_channel_layout"`
+	ProfileReference     string                      `json:"profile_reference"`
 }
 
 func projectJobVideoInfo(value archivework.VideoInfo) jobVideoInfoView {
 	return jobVideoInfoView{
+		SpeechAssessment: value.SpeechEvidence(), InspectionID: value.InspectionID,
 		OriginalAssetID: value.OriginalAssetID, OriginalName: value.OriginalName, RelativePath: value.RelativePath,
 		Checksum: value.Checksum, SourceCreatedAt: value.SourceCreatedAt, DurationMillis: value.DurationMillis,
 		SizeBytes: value.SizeBytes, Container: value.Container, BitRateBPS: value.BitRateBPS,
@@ -453,10 +468,10 @@ func projectJobVideoInfo(value archivework.VideoInfo) jobVideoInfoView {
 
 func projectWorkSummary(value archivework.Summary) workSummaryView {
 	return workSummaryView{
-		Items: value.Items, CompletedJobs: value.CompletedJobs, EffectiveJobs: value.EffectiveJobs, WorkID: value.WorkID, Kind: string(value.Kind), State: string(value.State), CreatedAt: value.CreatedAt,
+		Items: value.Items, CompletedJobs: value.CompletedJobs, EffectiveJobs: value.EffectiveJobs, WorkID: value.WorkID, Kind: string(value.Kind), State: string(value.State), WaitReason: string(value.WaitReason), CreatedAt: value.CreatedAt,
 		LastEventAt: value.LastEventAt, WorkerID: value.WorkerID, SourceVolumeID: value.SourceVolumeID,
 		SourceStorageID: value.SourceStorageID, ArchiveStorageID: value.ArchiveStorageID,
-		FolderCount: value.FolderCount, VideoCount: value.VideoCount, HoldCount: value.HoldCount,
+		FolderCount: value.FolderCount, VideoCount: value.VideoCount, VideoCountUnknown: value.VideoCountUnknown, HoldCount: value.HoldCount,
 		ResultCount: value.ResultCount, ChildJobCount: value.ChildJobCount, Progress: value.Progress, Title: value.Title,
 		TranscriptReview:    value.TranscriptReview,
 		ReplacementWorkID:   value.ReplacementWorkID,
@@ -517,7 +532,8 @@ func projectJobDetail(value archiveworkspace.JobView) jobDetailView {
 			failureEvidence = append(failureEvidence, workdiagnostics.SanitizeFailureEvidenceForDisclosure(evidence))
 		}
 		result.Steps = append(result.Steps, stepView{
-			ID: step.ID, State: string(step.State), Progress: step.Progress, ExecutorKind: string(step.ExecutorKind),
+			Intervals: step.Intervals,
+			ID:        step.ID, State: string(step.State), Progress: step.Progress, ExecutorKind: string(step.ExecutorKind),
 			ActorID: step.ActorID, WorkerID: step.WorkerID, WaitReason: string(step.WaitReason), ErrorClass: step.ErrorClass,
 			LogReference: step.LogReference, LastEventAt: step.LastEventAt,
 			DependencyIDs: append([]string(nil), step.DependencyIDs...),

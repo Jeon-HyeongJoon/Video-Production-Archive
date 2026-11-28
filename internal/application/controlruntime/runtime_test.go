@@ -151,11 +151,12 @@ storage:
 
 // Requirement: APP-006
 func TestArchiveRunStartQueuesWorkerInspectionAndCreatesSelectedFolderJobsOnce(t *testing.T) {
-	t.Run("worker-inspection", func(t *testing.T) { exerciseArchiveRunStart(t, false) })
-	t.Run("local-and-worker-inspection", func(t *testing.T) { exerciseArchiveRunStart(t, true) })
+	for _, mode := range []string{"worker-only", "local-analyzer", "worker-with-local-probe"} {
+		t.Run(mode, func(t *testing.T) { exerciseArchiveRunStart(t, mode) })
+	}
 }
 
-func exerciseArchiveRunStart(t *testing.T, localProbe bool) {
+func exerciseArchiveRunStart(t *testing.T, mode string) {
 	t.Helper()
 	directory := t.TempDir()
 	sourceRoot, archiveRoot := filepath.Join(directory, "source"), filepath.Join(directory, "archive")
@@ -175,14 +176,17 @@ func exerciseArchiveRunStart(t *testing.T, localProbe bool) {
 		t.Fatal(err)
 	}
 	configuration := registeredMediaConfiguration(t, directory, sourceRoot, archiveRoot, executable)
-	if !localProbe {
+	if mode == "worker-only" {
 		configuration.ArchiveOrganization = nil
 	}
 	now := time.Date(2026, 11, 4, 3, 0, 0, 0, time.UTC)
-	runtime, err := controlruntime.OpenWithDependencies(context.Background(), configuration, "v1-test", controlruntime.Dependencies{
+	dependencies := controlruntime.Dependencies{
 		Secrets: runtimeSecret("service-secret"), Now: func() time.Time { return now },
-		ArchiveIntakeAnalyzers: driveAnalyzerFactoryFixture{now: now},
-	})
+	}
+	if mode == "local-analyzer" {
+		dependencies.ArchiveIntakeAnalyzers = driveAnalyzerFactoryFixture{now: now}
+	}
+	runtime, err := controlruntime.OpenWithDependencies(context.Background(), configuration, "v1-test", dependencies)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +196,7 @@ func exerciseArchiveRunStart(t *testing.T, localProbe bool) {
 		t.Fatalf("dynamic Worker inventory returned %d: %s", response.Code, response.Body.String())
 	}
 	cookie, csrfToken := runtimeSession(t, runtime.Handler())
-	if localProbe {
+	if mode != "worker-only" {
 		selectRemote := runtimeRequest(runtime.Handler(), http.MethodPost, "/api/v1/archive-intake-sessions",
 			`{"session_id":"SESSION-REMOTE-1","volume_id":"attached-volume","expected_candidate_revision":1}`, cookie, csrfToken, "http://127.0.0.1:8080")
 		if selectRemote.Code != http.StatusCreated {
@@ -247,8 +251,9 @@ func exerciseArchiveRunStart(t *testing.T, localProbe bool) {
 		t.Fatal(err)
 	}
 	inspection, err := mediaanalysis.NewMediaInspection(mediaanalysis.MediaInspection{
-		ID:              runtimeStableID("INSPECTION", append([]string{"RUN-REMOTE-1"}, identity...)...),
-		OriginalAssetID: original.ID, OriginalChecksum: checksum, Containers: []string{"mp4"},
+		ID:               runtimeStableID("INSPECTION", append([]string{"RUN-REMOTE-1"}, identity...)...),
+		SpeechAssessment: &mediaanalysis.SpeechAssessment{Decision: mediaanalysis.SpeechReview, Reason: "MODEL_UNAVAILABLE", Method: "test-model"},
+		OriginalAssetID:  original.ID, OriginalChecksum: checksum, Containers: []string{"mp4"},
 		DurationMillis: 60_000, SizeBytes: 1_024, BitRate: 6_000_000,
 		VideoStreams: []mediaanalysis.VideoStream{{
 			Index: 0, Codec: "h264", Width: 1920, Height: 1080,
@@ -260,6 +265,15 @@ func exerciseArchiveRunStart(t *testing.T, localProbe bool) {
 	}
 	target := claim.Data.ExecutionSpec.Outputs[0]
 	output := execution.StepOutput{ID: target.ID, Kind: target.Kind, StorageID: target.StorageID, RelativePath: target.RelativePath, Checksum: strings.Repeat("b", 64)}
+	legacyInspection := inspection
+	legacyInspection.SpeechAssessment = nil
+	if _, err := execution.NewStepOutputRecordWithInspections(
+		claim.Data.ExecutionSpec, claim.Data.FencingToken, "worker-main", now.Add(time.Second),
+		[]execution.StepOutput{output}, []string{"worker://inspection/verified"},
+		[]execution.InspectedMedia{{Folder: "391216-event-a/PGM", Observation: observation, Original: original, Inspection: legacyInspection}},
+	); !errors.Is(err, execution.ErrInvalidStepOutputRecord) {
+		t.Fatalf("new inspection accepted missing source speech evidence: %v", err)
+	}
 	record, err := execution.NewStepOutputRecordWithInspections(
 		claim.Data.ExecutionSpec, claim.Data.FencingToken, "worker-main", now.Add(time.Second),
 		[]execution.StepOutput{output}, []string{"worker://inspection/verified"},
@@ -299,6 +313,30 @@ func exerciseArchiveRunStart(t *testing.T, localProbe bool) {
 	if replayed.Code != http.StatusOK || !strings.Contains(replayed.Body.String(), `"replayed":true`) {
 		t.Fatalf("Archive Run replay returned %d: %s", replayed.Code, replayed.Body.String())
 	}
+	ledger, err := sqliteevidence.Open(configuration.DatabasePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ledger.Close()
+	inspectionRuns, err := ledger.ByTarget(context.Background(), claim.Data.JobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verified := false
+	for _, e := range inspectionRuns {
+		if e.CapabilityName == string(execution.OperationInspectMedia) && e.Outcome == "SUCCEEDED" && e.FencingToken == claim.Data.FencingToken && len(e.VerificationReferences) == 1 {
+			verified = true
+		}
+	}
+	if !verified {
+		t.Fatal("missing managed inspection evidence", inspectionRuns)
+	}
+	for _, response := range []*httptest.ResponseRecorder{created, pendingReplay, replayed} {
+		phases, err := ledger.ByRun(context.Background(), response.Header().Get("X-Capability-Run-ID"))
+		if err != nil || len(phases) != 3 || phases[2].TargetID != "RUN-REMOTE-1" || phases[2].Outcome != "SUCCEEDED" {
+			t.Fatal(phases, err)
+		}
+	}
 	changedScope := strings.Replace(requestBody, `"391216-event-a/PGM"`, `"event-b"`, 1)
 	if conflict := runtimeRequest(runtime.Handler(), http.MethodPost, "/api/v1/archive-intake/runs", changedScope, cookie, csrfToken, "http://127.0.0.1:8080"); conflict.Code != http.StatusConflict {
 		t.Fatalf("settled Worker receipt accepted another folder: %d %s", conflict.Code, conflict.Body.String())
@@ -318,7 +356,7 @@ func exerciseArchiveRunStart(t *testing.T, localProbe bool) {
 	postStart := func(body string) *httptest.ResponseRecorder {
 		return runtimeRequest(runtime.Handler(), http.MethodPost, "/api/v1/archive-intake/runs", body, cookie, csrfToken, "http://127.0.0.1:8080")
 	}
-	if !localProbe {
+	if mode != "local-analyzer" {
 		// A registered source may be mounted only on the Worker in this configuration.
 		if err := os.Rename(sourceRoot, sourceRoot+"-unmounted"); err != nil {
 			t.Fatal(err)
@@ -1217,6 +1255,44 @@ func TestArchivistDiagnosesAndDirectlyRecoversExpiredExecutionVertically(t *test
 	ledger.QueryRow(`SELECT COUNT(*) FROM domain_events WHERE target_id = ? AND CAST(payload AS TEXT) LIKE '%StepRecoveryApplied%'`, "JOB-DIRECT-RECOVERY").Scan(&recoveryEvents)
 	if reservations != 0 || leases != 0 || recoveryEvents != 1 {
 		t.Fatalf("vertical recovery did not settle its execution boundary: reservations=%d leases=%d events=%d", reservations, leases, recoveryEvents)
+	}
+	// The accepted recovery is a requeue. Verify its subsequent output on a
+	// new fenced assignment, then reread the original bound Job.
+	beat := fmt.Sprintf(`{"worker_id":"worker-main","snapshot_id":2,"observed_at":%q,"idle_stable_millis":360000,"available_memory_bytes":34359738368,"scratch_free_bytes":536870912000,"accepting_work":true,"accessible_storage_ids":["scratch-main"]}`, clock.Format(time.RFC3339Nano))
+	if r := workerHeartbeatRequest(runtime.Handler(), beat, "service-secret"); r.Code != 200 {
+		t.Fatal(r.Code, r.Body)
+	}
+	claim := workerProtocolRequest(runtime.Handler(), "/worker/v1/steps/claim", "", "service-secret")
+	if claim.Code != 200 || !strings.Contains(claim.Body.String(), `"fencing_token":2`) {
+		t.Fatal(claim.Code, claim.Body)
+	}
+	report := workerSuccessResult(t, configuration.DatabasePath, action.JobID, action.StepID, 2, "fixture://recovery")
+	if r := workerProtocolRequest(runtime.Handler(), "/worker/v1/steps/result", report, "service-secret"); r.Code != 200 {
+		t.Fatal(r.Code, r.Body)
+	}
+	recheck := mcpRequest(runtime.MCPHandler(), http.MethodPost, "/mcp/v1/call", strings.ReplaceAll(diagnosticCall, "DIRECT-DIAGNOSTIC", "DIRECT-RECHECK"), "service-secret")
+	var verified struct{ Data workdiagnostics.Snapshot }
+	if recheck.Code != 200 || json.Unmarshal(recheck.Body.Bytes(), &verified) != nil || len(verified.Data.Jobs) != 1 {
+		t.Fatal(recheck.Code, recheck.Body)
+	}
+	d := verified.Data.Jobs[0]
+	if len(d.RecoveryEvidence) != 1 || len(verified.Data.RecoveryActions) != 0 {
+		t.Fatal(d)
+	}
+	sawRequeue, sawVerified := false, false
+	for _, row := range d.Intervals {
+		if row.StepID != action.StepID {
+			continue
+		}
+		if row.Event == "StepRecoveryApplied" && row.FencingToken == 1 && row.RecoveryEvidenceID == d.RecoveryEvidence[0].EvidenceID {
+			sawRequeue = true
+		}
+		if row.Event == "StepCompleted" && row.FencingToken == 2 && len(row.VerificationReferences) == 1 && row.VerificationReferences[0] == "evidence://output-verified" {
+			sawVerified = true
+		}
+	}
+	if !sawRequeue || !sawVerified {
+		t.Fatalf("recovery recheck: %+v", d.Intervals)
 	}
 }
 
@@ -2333,4 +2409,92 @@ func TestArchivistReadsDurableCommandAttemptsWithOneCorrelationPerInvocation(t *
 	if !found["COMMAND-EVIDENCE"] || !found["COMMAND-STALE"] {
 		t.Fatalf("missing outcomes %+v", body.Data.CapabilityRuns)
 	}
+	// Exercise the runtime's advertised catalog. A newly added tool must
+	// enter the same observer on its normal authenticated path.
+	var catalog struct{ Data []struct{ Name string } }
+	listed := mcpRequest(rt.MCPHandler(), http.MethodGet, "/mcp/v1/tools", "", "runtime-service-secret")
+	if listed.Code != 200 || json.Unmarshal(listed.Body.Bytes(), &catalog) != nil || len(catalog.Data) == 0 {
+		t.Fatal(listed.Body)
+	}
+	want := map[string][]string{}
+	for _, tool := range catalog.Data {
+		key := "TRACE-" + tool.Name
+		input := json.RawMessage(`[]`)
+		if tool.Name == "archive.jobs.get.v1" {
+			input = json.RawMessage(`{"job_id":"JOB-EVIDENCE"}`)
+		}
+		envelope := archivistloop.NewToolEnvelope("archive-archivist", archivistloop.RuntimeContext{SessionID: "SESSION-TRACE", TurnID: "TURN-TRACE", FencingToken: 1}, key, tool.Name, input)
+		payload, err := json.Marshal(envelope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		repeats := 1
+		if tool.Name == "archive.jobs.get.v1" {
+			repeats = 2
+		}
+		for i := 0; i < repeats; i++ {
+			result := mcpRequest(rt.MCPHandler(), http.MethodPost, "/mcp/v1/call", string(payload), "runtime-service-secret")
+			var response struct{ Error struct{ Code string } }
+			if json.Unmarshal(result.Body.Bytes(), &response) != nil {
+				t.Fatal(result.Body)
+			}
+			if result.Code >= 400 && response.Error.Code == "" {
+				t.Fatalf("%s: %s", tool.Name, result.Body)
+			}
+			want[envelope.ToolCallID] = append(want[envelope.ToolCallID], response.Error.Code)
+		}
+	}
+	got = mcpRequest(rt.MCPHandler(), http.MethodPost, "/mcp/v1/call", call, "runtime-service-secret")
+	if got.Code != 200 || json.Unmarshal(got.Body.Bytes(), &body) != nil {
+		t.Fatal(got.Body)
+	}
+	checked := 0
+	for _, e := range body.Data.CapabilityRuns {
+		expected, exists := want[e.ToolCallID]
+		if !exists {
+			continue
+		}
+		if len(expected) == 0 {
+			t.Fatal("duplicate invocation", e)
+		}
+		phases, err := store.ByRun(context.Background(), e.RunID)
+		if err != nil || len(phases) != 3 || phases[0].Phase != capability.EvidenceRequested || phases[1].Phase != capability.EvidenceStarted || phases[2].Phase != e.Phase || e.ErrorClass != expected[0] || e.HostID != "archivist-windows" || e.SessionID != "SESSION-TRACE" || e.TurnID != "TURN-TRACE" || e.CommandID == "" {
+			t.Fatalf("tool receipt=%+v phases=%+v want=%v err=%v", e, phases, expected, err)
+		}
+		if expected[0] != "" && e.Phase != capability.EvidenceFailed {
+			t.Fatal(e)
+		}
+		if expected[0] == "" && (e.Phase != capability.EvidenceCompleted || len(e.ResultIDs) == 0) {
+			t.Fatal(e)
+		}
+		if e.CapabilityName == "archive.jobs.get.v1" && e.TargetID != "JOB-EVIDENCE" {
+			t.Fatal(e)
+		}
+		want[e.ToolCallID] = expected[1:]
+		checked++
+	}
+	if checked != len(catalog.Data)+1 {
+		t.Fatalf("observed %d calls for %d advertised tools and one replay", checked, len(catalog.Data))
+	}
+	t.Logf("advertised_mcp_tools=%d correlated_invocations=%d", len(catalog.Data), checked)
+	t.Run("archive run start connects to its worker failure across both entry points", func(t *testing.T) {
+		assembled, _, assignment, _ := startFailedIncidentTurn(t)
+		response := incidentCall(t, assembled, 1, "archive-run-evidence", "archive.system.status.get.v1", `{}`)
+		var system struct{ Data systemstatus.Snapshot }
+		if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &system) != nil {
+			t.Fatal(response.Body)
+		}
+		runCreated, workerFailed := false, false
+		for _, e := range system.Data.CapabilityRuns {
+			if e.CapabilityName == "archive_run.create" && e.TargetID == "RUN-INCIDENT" && e.Outcome == "SUCCEEDED" && len(e.ResultIDs) == 1 && e.ResultIDs[0] == e.TargetID {
+				runCreated = true
+			}
+			if e.JobID == assignment.JobID && e.StepID == assignment.StepID && e.FencingToken == assignment.FencingToken && e.CapabilityName == "RENDER_RECORDING" && e.ErrorClass == "SOURCE_DECODE_FAILED" && e.StepEvidenceID != "" {
+				workerFailed = true
+			}
+		}
+		if !runCreated || !workerFailed {
+			t.Fatalf("archive create=%v worker failure=%v, observed=%+v", runCreated, workerFailed, system.Data.CapabilityRuns)
+		}
+	})
 }

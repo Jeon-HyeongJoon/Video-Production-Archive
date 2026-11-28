@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	_ "embed"
+	"encoding/binary"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -202,7 +204,6 @@ func TestProductionExecutorRoutesOneTypedOperationThroughRegisteredStorageRoots(
 		t.Fatalf("cancelled operation changed another fencing token's temporary output: payload=%q err=%v", payload, err)
 	}
 
-	t.Run("actual ffmpeg source sequence", testActualSourceSequence)
 }
 
 // Requirement: APP-010
@@ -648,8 +649,12 @@ func TestWorkerArchiveIntakeInspectionUsesLocalFFprobeAndReturnsOnlyNormalizedPa
 	if strings.Contains(string(payload), sourcePath) || strings.Contains(string(payload), archivePath) || strings.Contains(string(payload), ffprobePath) {
 		t.Fatalf("Worker-local source or executable path crossed the result protocol: %s", payload)
 	}
-	if size, _, err := roots.MustRoot("archive").FileSHA256("staging/JOB-INSPECTION-1/inspection/result.json"); err != nil || size <= 0 {
-		t.Fatalf("normalized inspection evidence was not published: size=%d err=%v", size, err)
+	saved, err := roots.MustRoot("archive").ReadFile("staging/JOB-INSPECTION-1/inspection/result.json")
+	renderTestOK(t, err)
+	var inspections []execution.InspectedMedia
+	renderTestOK(t, json.Unmarshal(saved, &inspections))
+	if len(inspections) != 1 || inspections[0].Inspection.Method != "FFPROBE_STREAM_HEADERS" || inspections[0].Inspection.OriginalChecksum != sourceChecksum {
+		t.Fatalf("persisted source inspection method or identity: %+v", inspections)
 	}
 }
 
@@ -1287,7 +1292,14 @@ func testArchiveRecovery(t *testing.T, layout archive.PackageLayoutVersion) {
 	}
 }
 
-func testActualSourceSequence(t *testing.T) {
+// Requirement: RND-008
+func TestArchivedSequencePreservesClipChapters(t *testing.T) {
+	t.Run("499 Windows source paths", verifyLongSequenceCommands)
+	t.Run("three cuts", func(t *testing.T) { verifyArchivedSequence(t, []int64{800, 1300, 1000}) })
+	t.Run("across a render batch", func(t *testing.T) { verifyArchivedSequence(t, []int64{300, 300, 300, 300, 300, 300, 300, 303, 400}) })
+}
+
+func verifyArchivedSequence(t *testing.T, durations []int64) {
 	ffmpegPath, ffmpegErr := osexec.LookPath("ffmpeg")
 	ffprobePath, ffprobeErr := osexec.LookPath("ffprobe")
 	if ffmpegErr != nil || ffprobeErr != nil {
@@ -1302,17 +1314,17 @@ func testActualSourceSequence(t *testing.T) {
 		}
 	}
 	colors := []string{"red", "green", "blue"}
-	for index := 1; index <= 3; index++ {
+	for index := 1; index <= len(durations); index++ {
 		outputPath := filepath.Join(sourcePath, fmt.Sprintf("C%04d.mp4", index))
 		frameRate := 30
-		if index == 3 {
+		if index == 3 || index == 8 {
 			frameRate = 120
 		}
 		command := osexec.Command(
 			ffmpegPath, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-			"-f", "lavfi", "-i", fmt.Sprintf("color=c=%s:size=320x180:rate=%d", colors[index-1], frameRate),
+			"-f", "lavfi", "-i", fmt.Sprintf("color=c=%s:size=320x180:rate=%d", colors[(index-1)%3], frameRate),
 			"-f", "lavfi", "-i", fmt.Sprintf("sine=frequency=%d:sample_rate=48000", 400+index*100),
-			"-t", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", outputPath,
+			"-t", fmt.Sprintf("%.3f", float64(durations[index-1])/1000), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", outputPath,
 		)
 		if output, err := command.CombinedOutput(); err != nil {
 			t.Fatalf("create actual clip %d: %v: %s", index, err, output)
@@ -1336,7 +1348,8 @@ func testActualSourceSequence(t *testing.T) {
 	inputs := make([]execution.InputReference, 0, 3)
 	clips := make([]organization.SourceClip, 0, 3)
 	markers := make([]organization.CutMarker, 0, 2)
-	for index := 1; index <= 3; index++ {
+	var elapsed int64
+	for index := 1; index <= len(durations); index++ {
 		assetID := fmt.Sprintf("ASSET-%d", index)
 		name := fmt.Sprintf("C%04d.mp4", index)
 		_, checksum, err := roots.MustRoot("source").FileSHA256(name)
@@ -1345,15 +1358,16 @@ func testActualSourceSequence(t *testing.T) {
 		}
 		inputs = append(inputs, execution.InputReference{
 			OriginalAssetID: assetID, OriginalName: name, InspectionID: fmt.Sprintf("INSPECTION-%d", index),
-			StorageID: "source", RelativePath: name, Checksum: checksum, DurationMillis: 1_000,
+			StorageID: "source", RelativePath: name, Checksum: checksum, DurationMillis: durations[index-1],
 			VideoCodec: "h264", Width: 320, Height: 180, VideoBitRateBPS: 500_000, HasAudio: true,
 		})
-		clips = append(clips, organization.SourceClip{Sequence: uint32(index), OriginalAssetID: assetID, InMillis: 0, OutMillis: 1_000})
+		clips = append(clips, organization.SourceClip{Sequence: uint32(index), OriginalAssetID: assetID, InMillis: 0, OutMillis: durations[index-1]})
 		if index > 1 {
 			markers = append(markers, organization.CutMarker{
-				BeforeClipID: fmt.Sprintf("ASSET-%d", index-1), AfterClipID: assetID, AtMillis: int64(index-1) * 1_000,
+				BeforeClipID: fmt.Sprintf("ASSET-%d", index-1), AfterClipID: assetID, AtMillis: elapsed,
 			})
 		}
+		elapsed += durations[index-1]
 	}
 	timeline := organization.SourceTimeline{
 		ID: "TIMELINE-1", Revision: 1, DecisionID: "DECISION-1", Clips: clips, Markers: markers,
@@ -1368,7 +1382,7 @@ func testActualSourceSequence(t *testing.T) {
 		ProfileReference: "archive-1080p-20mbps@v1",
 		Parameters: execution.StepExecutionParameters{
 			OrganizationDecisionID: "DECISION-1", WorkspaceDriveID: "DRIVE-1", MediaFolder: "source",
-			ArchiveStorageID: "working", InputRevision: 1, Disposition: vocabulary.OrganizationCompileSourceSequence,
+			ArchiveStorageID: "working", ArchiveDate: "20261125", InputRevision: 1, Disposition: vocabulary.OrganizationCompileSourceSequence,
 			SelectedProfileReference: "archive-1080p-20mbps@v1", SourceInputs: inputs, SourceTimeline: &timeline,
 		},
 	})
@@ -1398,18 +1412,128 @@ func testActualSourceSequence(t *testing.T) {
 	if !slices.Equal(sidecar.Timeline.Markers, markers) {
 		t.Fatal("sequence marker boundaries", sidecar.Timeline.Markers)
 	}
-	video, err := root.ExternalProcessPath(spec.Outputs[0].RelativePath)
+	var qcSpec execution.StepExecutionSpec
+	var completed []execution.CompletedStep
+	for _, step := range []string{"qc", "organize", "archive_catalog"} {
+		record, err := execution.NewStepOutputRecord(spec, 1, configuration.ID, time.Now().UTC(), result.Outputs, result.VerificationReferences)
+		renderTestOK(t, err)
+		completed = append(completed, execution.CompletedStep{StepID: spec.StepID, Spec: spec, OutputRecord: record})
+		spec, err = execution.MaterializeDependentStepExecutionSpec(execution.MaterializeRequest{JobID: spec.JobID, TemplateName: spec.TemplateName, StepID: step, Completed: completed})
+		renderTestOK(t, err)
+		if step == "qc" {
+			qcSpec = spec
+		}
+		result = registry.ExecuteDirect(context.Background(), spec, 1)
+		if !result.Success {
+			t.Fatal(step, result)
+		}
+	}
+	catalog, err := root.ReadFile("archive-catalog.csv")
 	renderTestOK(t, err)
-	for i, marker := range sidecar.Timeline.Markers {
+	rows, err := csv.NewReader(bytes.NewReader(catalog)).ReadAll()
+	renderTestOK(t, err)
+	if len(rows) != 2 || slices.Index(rows[0], "result_video_path") < 0 {
+		t.Fatalf("expected one sequence, catalog=%q", rows)
+	}
+	video, err := root.ExternalProcessPath(rows[1][slices.Index(rows[0], "result_video_path")])
+	renderTestOK(t, err)
+	var chapters struct {
+		Chapters []struct {
+			StartTime string `json:"start_time"`
+			Tags      struct{ Title string }
+		}
+	}
+	renderTestOK(t, json.Unmarshal(mediaCommand(t, ffprobePath, "-v", "error", "-show_chapters", "-of", "json", video), &chapters))
+	if len(chapters.Chapters) != len(clips) {
+		t.Fatalf("final MP4 has %d chapters for %d clips", len(chapters.Chapters), len(clips))
+	}
+	for i, c := range chapters.Chapters {
+		var boundary int64
+		if i > 0 {
+			boundary = markers[i-1].AtMillis
+		}
+		if c.StartTime != fmt.Sprintf("%.6f", float64(boundary)/1000) || c.Tags.Title != clips[i].OriginalAssetID {
+			t.Fatalf("chapter %d = %+v, expected clip %s at %dms", i, c, clips[i].OriginalAssetID, boundary)
+		}
+	}
+	// Read every color transition with its presentation timestamp. This catches
+	// AAC packet padding pushing the next picture past its recorded marker.
+	hashes := mediaCommand(t, ffmpegPath, "-v", "error", "-i", video, "-map", "0:v:0", "-vf", "scale=1:1,format=rgb24", "-fps_mode", "passthrough", "-enc_time_base", "1:1000000", "-f", "framemd5", "pipe:1")
+	reader := csv.NewReader(bytes.NewReader(hashes))
+	reader.Comment = '#'
+	reader.TrimLeadingSpace = true
+	frames, err := reader.ReadAll()
+	renderTestOK(t, err)
+	var changes []int64
+	prev := ""
+	for _, frame := range frames {
+		if len(frame) != 6 {
+			t.Fatal(frame)
+		}
+		if prev != "" && prev != frame[5] {
+			pts, err := strconv.ParseInt(frame[2], 10, 64)
+			renderTestOK(t, err)
+			changes = append(changes, (pts+500)/1000)
+		}
+		prev = frame[5]
+	}
+	want := make([]int64, len(markers))
+	for i, m := range markers {
+		want[i] = m.AtMillis
+	}
+	if !slices.Equal(changes, want) {
+		t.Fatalf("actual frame cuts %v differ from MP4 markers %+v", changes, markers)
+	}
+	for i, marker := range markers {
 		for side, offset := range []int64{-100, 100} {
 			at := fmt.Sprintf("%.3f", float64(marker.AtMillis+offset)/1000)
 			pixel := mediaCommand(t, ffmpegPath, "-v", "error", "-nostdin", "-ss", at, "-i", video, "-frames:v", "1", "-vf", "scale=1:1", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1")
-			channel := i + side
+			channel := (i + side) % 3
 			if len(pixel) != 3 || pixel[channel] < 90 || pixel[(channel+1)%3] > 32 || pixel[(channel+2)%3] > 32 {
 				t.Fatalf("cut at %dms: frame at %ss is %v, expected %s", marker.AtMillis, at, pixel, colors[channel])
 			}
 		}
 	}
+	// Check the tone at the center of each clip, including across the final
+	// PCM-to-AAC join. Each input's tone differs by 100 Hz.
+	pcm := mediaCommand(t, ffmpegPath, "-v", "error", "-i", video, "-map", "0:a:0", "-ac", "1", "-ar", "8000", "-f", "s16le", "pipe:1")
+	var start int64
+	for i, length := range durations {
+		mid := (start + length/2) * 8
+		if mid+400 >= int64(len(pcm)/2) {
+			t.Fatal("audio ended early in clip", i+1)
+		}
+		cycles := 0
+		for sample := mid - 400; sample < mid+400; sample++ {
+			before := int16(binary.LittleEndian.Uint16(pcm[2*(sample-1):]))
+			current := int16(binary.LittleEndian.Uint16(pcm[2*sample:]))
+			if before <= 0 && current > 0 {
+				cycles++
+			}
+		}
+		want := 50 + i*10
+		if cycles < want-2 || cycles > want+2 {
+			t.Fatalf("clip %d has %d tone cycles per 100ms, expected %d", i+1, cycles, want)
+		}
+		start += length
+	}
+	t.Run("MP4 missing the cut chapters fails QC", func(t *testing.T) {
+		const stripped = "staging/JOB-ACTUAL/no-chapters.mp4"
+		file, err := root.ExternalProcessPath(stripped)
+		renderTestOK(t, err)
+		mediaCommand(t, ffmpegPath, "-v", "error", "-i", video, "-map", "0:v", "-map", "0:a", "-c", "copy", "-map_chapters", "-1", file)
+		_, sum, err := root.FileSHA256(stripped)
+		renderTestOK(t, err)
+		qcSpec.Inputs[0].RelativePath = stripped
+		qcSpec.Inputs[0].Checksum = sum
+		qcSpec.Outputs[0].RelativePath = "staging/JOB-ACTUAL/no-chapters-qc.json"
+		qcSpec, err = execution.NewStepExecutionSpec(qcSpec)
+		renderTestOK(t, err)
+		rejected := registry.ExecuteDirect(context.Background(), qcSpec, 2)
+		if rejected.Success || rejected.CauseCode != "QC_CHECK_FAILED" || rejected.QCFailure == nil || rejected.QCFailure.SourceTimelineID != timeline.ID || len(rejected.QCFailure.Checks) != 1 || rejected.QCFailure.Checks[0].Kind != "CUT_MARKERS" {
+			t.Fatal(rejected)
+		}
+	})
 }
 
 type copyHandler struct{ calls int }

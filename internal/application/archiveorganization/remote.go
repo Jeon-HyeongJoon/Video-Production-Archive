@@ -60,28 +60,9 @@ func (service *StartService) startWorkerInspection(ctx context.Context, request 
 			return Result{}, errors.Join(ErrStartRejected, err)
 		}
 	}
-	replayed := false
-	if snapshot, loadErr := service.states.Load(request.ArchiveRunID); loadErr == nil {
-		run, decodeErr := archiverun.Decode(snapshot)
-		if decodeErr != nil || !sameRunSelection(run, request.IdempotencyKey, candidate.WorkerID, candidate.StorageID, candidate.VolumeID, candidate.PhysicalDeviceID, archiveStorage.StorageID, folderScope, request.SelectedBy) {
-			return Result{}, command.ErrIdempotencyConflict
-		}
-		replayed = true
-	} else if _, executeErr := service.archiveRuns.Execute(command.Envelope{
-		CommandID: request.ArchiveRunID + ":create", CommandType: archiverun.CreateCommand,
-		Actor: request.Actor, RequestedVia: selectionRequestedVia(request.Actor), TargetID: request.ArchiveRunID, ExpectedRevision: 0,
-		IdempotencyKey: request.IdempotencyKey + ":archive-run",
-		Parameters: map[string]any{
-			"classification_policy":   organization.DrivePolicyVersion,
-			"classification_contexts": selectedContexts(inventory, folderScope),
-			"start_idempotency_key":   request.IdempotencyKey,
-			"worker_id":               candidate.WorkerID, "source_storage_id": candidate.StorageID,
-			"source_volume_id": candidate.VolumeID, "source_physical_device_id": candidate.PhysicalDeviceID,
-			"archive_storage_id": archiveStorage.StorageID, "folder_discovery_revision": request.InputRevision,
-			"folder_ids": folderScope.FolderIDs(), "selected_by": request.SelectedBy,
-		}, Reason: "explicitly selected archive run",
-	}); executeErr != nil {
-		return Result{}, errors.Join(ErrStartRejected, executeErr)
+	_, replayed, err := service.ensureArchiveRun(request, candidate, archiveStorage.StorageID, inventory, folderScope)
+	if err != nil {
+		return Result{}, err
 	}
 	inspectionJobID := stableID("JOB-INSPECTION", request.ArchiveRunID)
 	if replayed {
@@ -104,7 +85,8 @@ func (service *StartService) startWorkerInspection(ctx context.Context, request 
 			RelativePath: path.Join("staging", inspectionJobID, "inspection", manifestID+".json"),
 		}},
 		Parameters: execution.StepExecutionParameters{
-			ArchiveRunID: request.ArchiveRunID, ArchiveIntakeSessionID: storedSession.ID,
+			RequireSpeechAssessment: true,
+			ArchiveRunID:            request.ArchiveRunID, ArchiveIntakeSessionID: storedSession.ID,
 			StartIdempotencyKey: request.IdempotencyKey, SourceStorageID: candidate.StorageID,
 			ArchiveStorageID: archiveStorage.StorageID, WorkspaceDriveID: candidate.VolumeID,
 			InputRevision: request.InputRevision, FolderIDs: folderScope.FolderIDs(),
@@ -143,8 +125,8 @@ func pendingOrganizationReceipt(request StartRequest, session coreintake.Session
 	return pending
 }
 
-func selectedContexts(inventory worker.StorageObservation, scope organization.FolderScope) map[string]organization.EventContext {
-	all := organization.InspectListing(inventory)
+func (service *StartService) selectedContexts(volumeID string, inventory worker.StorageObservation, scope organization.FolderScope) map[string]organization.EventContext {
+	all := service.classificationRules.InspectListing(volumeID, inventory)
 	selected := make(map[string]organization.EventContext)
 	for _, p := range scope.FolderIDs() {
 		if c := all[p]; c != nil {
@@ -304,7 +286,7 @@ func (coordinator *InspectionCompletionCoordinator) ObserveCompletion(ctx contex
 	}
 	_, err = coordinator.coordinator.ExecuteInspected(ctx, Request{
 		ArchiveRunID: run.ID, IdempotencyKey: spec.Parameters.StartIdempotencyKey,
-		PolicyVersion: run.ClassificationPolicy, Contexts: run.ClassificationContexts, InputRevision: run.FolderDiscoveryRevision, FolderScope: folderScope,
+		PolicyVersion: run.ClassificationPolicy, ClassificationRulesYAML: run.ClassificationRulesYAML, Contexts: run.ClassificationContexts, InputRevision: run.FolderDiscoveryRevision, FolderScope: folderScope,
 		Session: &appintake.SessionAccess{Session: session}, ArchiveStorageID: run.ArchiveStorageID,
 		ActorID: run.SelectedBy.ID, StartedAt: spec.Parameters.RequestedAt.UTC(), ExecutionPriority: resource.Immediate,
 	}, record.InspectedMedia)

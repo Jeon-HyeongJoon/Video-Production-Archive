@@ -57,6 +57,22 @@ func TestTranscriptKeepsTimedSegmentsAndVersionedSTTProvenance(t *testing.T) {
 
 // Requirement: TRN-007
 func TestTranscriptQualityAssessmentRecommendsReviewFromDeterministicTimingAndTextMetrics(t *testing.T) {
+	repeats := Content{Language: "ko", Segments: []Segment{
+		{1, 100, 500, "행사 안내!"}, {2, 600, 1000, "행사안내"}, {3, 1010, 1400, "행사 안내."},
+	}}
+	q, err := AssessQuality(repeats)
+	if err != nil || q.PolicyReference != "transcript-quality@v2" || !reflect.DeepEqual(q.Reasons, []QualityReason{QualityReasonRepeatedText}) || q.RepeatedRunCount != 1 || !reflect.DeepEqual(q.RepeatedPositionsMillis, []int64{100}) {
+		t.Fatal(q, err)
+	}
+	repeats.Segments[1].Text = "다른 안내"
+	q, err = AssessQuality(repeats)
+	if err != nil || q.State != QualityPassed {
+		t.Fatal(q, err)
+	}
+	q.PolicyReference = "transcript-quality@v1"
+	if err := q.Validate(); err != nil {
+		t.Fatal("legacy receipt", err)
+	}
 	good, err := NewContent("ko", []Segment{
 		{Sequence: 1, StartMillis: 0, EndMillis: 2_500, Text: "오늘 행사를 시작합니다"},
 		{Sequence: 2, StartMillis: 2_700, EndMillis: 5_000, Text: "첫 번째 순서를 소개합니다"},

@@ -3,6 +3,8 @@ package workdiagnostics
 import (
 	"fmt"
 	"slices"
+	"strconv"
+	"time"
 
 	"videoarchive/internal/application/archiveworkspace"
 	"videoarchive/internal/core/execution"
@@ -20,6 +22,42 @@ type EvidenceGap struct {
 	HistoryOmitted uint64 `json:"history_omitted,omitempty"`
 	LastKnown      *Fact  `json:"last_known_fact,omitempty"`
 	Unobserved     bool   `json:"unobserved,omitempty"`
+}
+
+func stepStateFact(jobID string, revision uint64, stepID string, state workflow.StepState, at time.Time) Fact {
+	return diagnosticFact("STEP_STATE_OBSERVED", "Step "+stepID+" is "+string(state), at,
+		jobID, strconv.FormatUint(revision, 10), stepID, string(state))
+}
+
+func attemptGaps(jobID string, revision uint64, step archiveworkspace.StepStatus) []EvidenceGap {
+	if step.ExecutorKind != "" && step.ExecutorKind != vocabulary.ExecutorWorker {
+		return nil
+	}
+	var gaps []EvidenceGap
+	state := stepStateFact(jobID, revision, step.ID, step.State, step.LastEventAt)
+	var lastState *Fact
+	if !state.ObservedAt.IsZero() {
+		lastState = &state
+	}
+	if (len(step.Intervals) == 0 && step.State != workflow.Queued) ||
+		(len(step.Intervals) > 0 && step.Intervals[0].Event != "StepReady") {
+		gaps = append(gaps, EvidenceGap{Kind: "ATTEMPT_TIMING", StepID: step.ID, Unobserved: true, LastKnown: lastState})
+	}
+	foundTerminal := false
+	for _, failure := range step.FailureEvidence {
+		foundTerminal = foundTerminal || failure.ResultingState == workflow.Failed
+		cause := safeDiagnosticCode(failure.CauseCode, "CAUSE_UNOBSERVED")
+		if cause == "CAUSE_UNOBSERVED" || cause == string(failure.Operation)+"_FAILED" ||
+			cause == "STEP_EXECUTION_FAILED" || cause == "WORKER_REPORTED_FAILURE" || cause == "MEDIA_OPERATION_FAILED" {
+			gaps = append(gaps, EvidenceGap{Kind: "FAILURE_CAUSE", StepID: step.ID, FencingToken: failure.FencingToken, Unobserved: true,
+				LastKnown: &Fact{EvidenceID: safeEvidenceID(failure.EvidenceID, step.ID), Code: "WORKER_FAILURE_RECORDED",
+					Summary: "Worker reported " + string(failure.Operation), ObservedAt: failure.ObservedAt}})
+		}
+	}
+	if step.State == workflow.Failed && !foundTerminal {
+		gaps = append(gaps, EvidenceGap{Kind: "FAILURE_DETAIL", StepID: step.ID, Unobserved: true, LastKnown: lastState})
+	}
+	return gaps
 }
 
 func progressFact(evidence job.StepProgressEvidence) Fact {

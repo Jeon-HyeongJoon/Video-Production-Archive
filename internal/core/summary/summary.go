@@ -70,7 +70,7 @@ func NewContent(profile Profile, transcript transcription.Transcript, source Con
 	if err != nil {
 		return Content{}, err
 	}
-	if transcript.Validate() != nil || transcript.Content.Language != normalizedProfile.Language {
+	if transcript.Validate() != nil || len(transcript.Content.Segments) == 0 || transcript.Content.Language != normalizedProfile.Language {
 		return Content{}, ErrInvalidContent
 	}
 	return normalizeContent(source, transcript.Content.Segments[len(transcript.Content.Segments)-1].EndMillis)

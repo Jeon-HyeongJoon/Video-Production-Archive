@@ -19,36 +19,39 @@ import (
 const ClassifyHoldCommand = "organization.hold.classify"
 
 type FolderView struct {
-	NoiseReview            *organization.NoiseReview
-	ClassificationEvidence *organization.ClassificationEvidence
-	EventPreview           *organization.EventPreview
-	CopyCandidates         []string
-	SourceRole             *organization.SourceRoleEvidence
-	Folder                 string
-	DecisionID             string
-	InputRevision          uint64
-	DecisionSequence       uint64
-	Disposition            vocabulary.OrganizationDisposition
-	ProfileReference       string
-	HoldReasons            []vocabulary.OrganizationHoldReason
-	WorkOptions            []WorkOptionView
-	ClassificationAssets   []ClassificationAssetView
-	Videos                 []SourceVideoView
-	VideoCount             int
-	EstimatedOutputBytes   uint64
-	ExpectedResult         archive.FlatPackagePreview
-	JobID                  string
-	TranscriptionJobID     string
-	CurrentStepID          string
-	StepState              workflow.StepState
-	Stages                 []StageView
-	ArchivePackageID       string
-	ArchiveDate            string
-	ArchiveDisplayName     string
-	ArchiveVideoFileName   string
-	ArchiveState           archive.PackageState
-	CanAddTranscription    bool
-	TranscriptQualities    []TranscriptQualityView
+	ClassificationRulesSHA256 string
+	Placement                 *organization.OccasionPlacement `json:"-"`
+	NoiseReview               *organization.NoiseReview
+	ClassificationEvidence    *organization.ClassificationEvidence
+	EventPreview              *organization.EventPreview
+	CopyCandidates            []string
+	SourceRole                *organization.SourceRoleEvidence
+	Folder                    string
+	DecisionID                string
+	InputRevision             uint64
+	DecisionSequence          uint64
+	Disposition               vocabulary.OrganizationDisposition
+	ProfileReference          string
+	HoldReasons               []vocabulary.OrganizationHoldReason
+	WorkOptions               []WorkOptionView
+	ClassificationAssets      []ClassificationAssetView
+	Videos                    []SourceVideoView
+	VideoCount                int
+	VideoCountUnknown         bool `json:"video_count_unknown,omitempty"`
+	EstimatedOutputBytes      uint64
+	ExpectedResult            archive.FlatPackagePreview
+	JobID                     string
+	TranscriptionJobID        string
+	CurrentStepID             string
+	StepState                 workflow.StepState
+	Stages                    []StageView
+	ArchivePackageID          string
+	ArchiveDate               string
+	ArchiveDisplayName        string
+	ArchiveVideoFileName      string
+	ArchiveState              archive.PackageState
+	CanAddTranscription       bool
+	TranscriptQualities       []TranscriptQualityView
 }
 
 type SourceMeasurement struct {
@@ -82,29 +85,36 @@ type WorkOptionView struct {
 }
 
 type TranscriptQualityView struct {
-	TranscriptID       string
-	OriginalAssetID    string
-	State              transcription.QualityState
-	Reasons            []transcription.QualityReason
-	DurationMillis     int64
-	SegmentCount       int
-	TextCharacterCount int
+	UndecodableTextCount       int     `json:"undecodable_text_count,omitempty"`
+	UndecodablePositionsMillis []int64 `json:"undecodable_positions_millis,omitempty"`
+	UnresolvedTimingCount      int     `json:"unresolved_timing_count,omitempty"`
+	UnresolvedPositionsMillis  []int64 `json:"unresolved_positions_millis,omitempty"`
+	RepeatedRunCount           int     `json:"repeated_run_count,omitempty"`
+	RepeatedPositionsMillis    []int64 `json:"repeated_positions_millis,omitempty"`
+	TranscriptID               string
+	OriginalAssetID            string
+	State                      transcription.QualityState
+	Reasons                    []transcription.QualityReason
+	DurationMillis             int64
+	SegmentCount               int
+	TextCharacterCount         int
 }
 
 type ClassificationAssetView struct {
-	RenderSelection *organization.RenderSelection `json:"render_selection,omitempty"`
-	MatchedOriginal string                        `json:"matched_original,omitempty"`
-	InspectionID    string                        `json:"inspection_id,omitempty"`
-	MetadataHint    string                        `json:"metadata_hint,omitempty"`
-	OriginalAssetID string                        `json:"original_asset_id"`
-	RelativePath    string                        `json:"relative_path"`
-	Checksum        string                        `json:"checksum"`
-	DurationMillis  int64                         `json:"duration_millis"`
-	SizeBytes       int64                         `json:"size_bytes"`
-	BitRate         int64                         `json:"bitrate_bps"`
-	Containers      []string                      `json:"containers"`
-	VideoStreams    []mediaanalysis.VideoStream   `json:"video_streams"`
-	AudioStreams    []mediaanalysis.AudioStream   `json:"audio_streams"`
+	SpeechAssessment *mediaanalysis.SpeechAssessment `json:"-"`
+	RenderSelection  *organization.RenderSelection   `json:"render_selection,omitempty"`
+	MatchedOriginal  string                          `json:"matched_original,omitempty"`
+	InspectionID     string                          `json:"inspection_id,omitempty"`
+	MetadataHint     string                          `json:"metadata_hint,omitempty"`
+	OriginalAssetID  string                          `json:"original_asset_id"`
+	RelativePath     string                          `json:"relative_path"`
+	Checksum         string                          `json:"checksum"`
+	DurationMillis   int64                           `json:"duration_millis"`
+	SizeBytes        int64                           `json:"size_bytes"`
+	BitRate          int64                           `json:"bitrate_bps"`
+	Containers       []string                        `json:"containers"`
+	VideoStreams     []mediaanalysis.VideoStream     `json:"video_streams"`
+	AudioStreams     []mediaanalysis.AudioStream     `json:"audio_streams"`
 }
 
 func (asset ClassificationAssetView) measurement() *SourceMeasurement {
@@ -146,6 +156,7 @@ type StageView struct {
 // stage-one Folder Job. It is retained independently of the latest ArchiveRun
 // so a later intake does not hide work that has already been stored.
 type CompletedWorkView struct {
+	WorkPublicationEvidence
 	ArchiveRunID         string
 	Folder               string
 	JobID                string
@@ -184,6 +195,7 @@ type DriveView struct {
 	ArchiveRunState            string
 	InputRevision              uint64
 	FileCount                  int
+	FileCountUnknown           bool `json:"file_count_unknown,omitempty"`
 	FolderCount                int
 	StageOneRemaining          int
 	StageTwoRemaining          int
@@ -221,6 +233,7 @@ type OverrideCommand struct {
 }
 
 type Workspace interface {
+	FolderInventory(context.Context) ([]DriveView, error)
 	Projection(context.Context) ([]DriveView, error)
 	Override(context.Context, OverrideCommand) (organization.OrganizationDecision, error)
 }

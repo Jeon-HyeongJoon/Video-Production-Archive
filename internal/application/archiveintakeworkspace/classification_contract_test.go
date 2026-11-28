@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -177,12 +178,19 @@ func TestInventoryPreviewsOneDirectoryPerSourceEvent(t *testing.T) {
 	files := map[string]string{
 		prefix + a + "/vj/C0001.MP4": "a", prefix + a + "/vj/C0002.MP4": "bb",
 		prefix + a + "/PGM/AJA/main.mp4": "ccc", prefix + a + "/천장캠/cam.mp4": "dddd",
-		prefix + b + "/PGM/AJA/main.mp4": "eeeee",
+		prefix + b + "/PGM/AJA/main.mp4":   "eeeee",
+		"다른경로/" + a + "/PGM/AJA/other.mp4": "control",
+		prefix + a + "/두번째/VJ/C0003.MP4":   "single cut",
 	}
 	folders := classificationPreviews(t, files, vocabulary.FolderDiscoveryReady)
-	for source, want := range map[string][2]string{a + "/vj": {a, "VJ-소스컷"}, a + "/PGM/AJA": {a, "PGM"}, a + "/천장캠": {a, "천장캠"}, b + "/PGM/AJA": {b, "PGM"}} {
+	shared := folders[prefix+a+"/vj"].EventPreview.Directory
+	if shared == "" || shared == folders["다른경로/"+a+"/PGM/AJA"].EventPreview.Directory || shared == folders[prefix+b+"/PGM/AJA"].EventPreview.Directory {
+		t.Fatalf("events merged: %+v", folders)
+	}
+	for source, want := range map[string][2]string{a + "/vj": {shared, "VJ-소스컷"}, a + "/PGM/AJA": {shared, "PGM"}, a + "/천장캠": {shared, "천장캠"}, a + "/두번째/VJ": {shared, "VJ-소스컷-C0003"}} {
 		got := folders[prefix+source].EventPreview
-		if got.Directory != want[0] || got.Video != want[1]+".mp4" || got.Subtitle != want[1]+".srt" || got.Metadata != want[1]+".json" {
+		stem := strings.TrimSuffix(got.Video, ".mp4")
+		if !strings.HasPrefix(got.Directory, a) || got.Directory != want[0] || !strings.HasPrefix(stem, want[1]) || got.Subtitle != stem+".srt" || got.Metadata != stem+".json" {
 			t.Errorf("%s: want flat event %s and stem %s, got %+v", source, want[0], want[1], got)
 		}
 	}

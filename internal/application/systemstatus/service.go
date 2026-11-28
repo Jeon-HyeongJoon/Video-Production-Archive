@@ -98,13 +98,14 @@ type CompletionDelivery struct {
 }
 
 type MonitorTransition struct {
-	EvidenceID   string    `json:"evidence_id"`
-	Operation    string    `json:"operation"`
-	ArchiveRunID string    `json:"archive_run_id,omitempty"`
-	Revision     uint64    `json:"revision,omitempty"`
-	State        string    `json:"state"`
-	Cause        string    `json:"cause_code,omitempty"`
-	ObservedAt   time.Time `json:"observed_at"`
+	CapabilityRunID string    `json:"capability_run_id,omitempty"`
+	EvidenceID      string    `json:"evidence_id"`
+	Operation       string    `json:"operation"`
+	ArchiveRunID    string    `json:"archive_run_id,omitempty"`
+	Revision        uint64    `json:"revision,omitempty"`
+	State           string    `json:"state"`
+	Cause           string    `json:"cause_code,omitempty"`
+	ObservedAt      time.Time `json:"observed_at"`
 }
 type MonitorReader interface {
 	RecentMonitorTransitions(context.Context) ([]MonitorTransition, error)
@@ -114,7 +115,9 @@ type CompletionReader interface {
 }
 
 type CapabilityReader interface {
+	ByTarget(context.Context, string) ([]capability.Evidence, error)
 	RecentCapabilityRuns(context.Context) ([]capability.Evidence, error)
+	ByRun(context.Context, string) ([]capability.Evidence, error)
 }
 type Snapshot struct {
 	DestinationCatalogs []execution.CatalogVerification `json:"destination_catalogs"`
@@ -150,6 +153,20 @@ func New(works WorkReader, workers WorkerReader, hosts ArchivistHostReader, diag
 
 func (service *Service) SetCapabilityReader(reader CapabilityReader) { service.capabilities = reader }
 
+func (service *Service) CapabilityTarget(ctx context.Context, target string) ([]capability.Evidence, error) {
+	if service.capabilities == nil || target == "" {
+		return nil, ErrInvalidConfiguration
+	}
+	return service.capabilities.ByTarget(ctx, target)
+}
+
+func (service *Service) CapabilityRun(ctx context.Context, runID string) ([]capability.Evidence, error) {
+	if service.capabilities == nil {
+		return nil, ErrInvalidConfiguration
+	}
+	return service.capabilities.ByRun(ctx, runID)
+}
+
 func (service *Service) Snapshot(ctx context.Context) (Snapshot, error) {
 	now := service.now().UTC()
 	workerStatuses, err := service.workers.Statuses(ctx)
@@ -166,7 +183,10 @@ func (service *Service) Snapshot(ctx context.Context) (Snapshot, error) {
 	}
 	result := Snapshot{ObservedAt: now, DestinationCatalogs: catalogs}
 	if service.capabilities != nil {
-		result.CapabilityRuns, _ = service.capabilities.RecentCapabilityRuns(ctx)
+		result.CapabilityRuns, err = service.capabilities.RecentCapabilityRuns(ctx)
+		if err != nil {
+			return Snapshot{}, err
+		}
 	}
 	if reader, ok := service.delivery.(MonitorReader); ok {
 		result.MonitorTransitions, _ = reader.RecentMonitorTransitions(ctx)

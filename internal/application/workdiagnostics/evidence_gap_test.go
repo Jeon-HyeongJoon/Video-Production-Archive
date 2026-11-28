@@ -47,7 +47,7 @@ func TestEvidenceGapsDistinguishMissingObservationsFromKnownState(t *testing.T) 
 			t.Fatal(err)
 		}
 		d := diag.Jobs[0]
-		if !d.LastProgressAt.Equal(last.ObservedAt) || len(d.EvidenceGaps) != 2 || d.EvidenceGaps[0].Kind != "PROGRESS_WINDOW" || d.EvidenceGaps[0].HistoryOmitted != 3 || d.EvidenceGaps[1].First != 5 || d.EvidenceGaps[1].Last != 6 || d.EvidenceGaps[1].LastKnown == nil || d.EvidenceGaps[1].LastKnown.EvidenceID != last.EvidenceID || d.StepState != workflow.Completed || len(diag.RecoveryActions) != 0 {
+		if !d.LastProgressAt.Equal(last.ObservedAt) || len(d.EvidenceGaps) != 3 || d.EvidenceGaps[0].Kind != "PROGRESS_WINDOW" || d.EvidenceGaps[0].HistoryOmitted != 3 || d.EvidenceGaps[1].First != 5 || d.EvidenceGaps[1].Last != 6 || d.EvidenceGaps[1].LastKnown == nil || d.EvidenceGaps[1].LastKnown.EvidenceID != last.EvidenceID || d.EvidenceGaps[2].Kind != "ATTEMPT_TIMING" || d.StepState != workflow.Completed || len(diag.RecoveryActions) != 0 {
 			t.Fatalf("unexpected settlement evidence: %+v", d)
 		}
 	})
@@ -116,4 +116,26 @@ func TestEvidenceGapsDistinguishMissingObservationsFromKnownState(t *testing.T) 
 			t.Fatalf("diagnostic for %s omitted the %s evidence gap", tc.id, tc.kind)
 		})
 	}
+	t.Run("historical QC failed without a cause or a clock for any attempt", func(t *testing.T) {
+		view := archiveworkspace.JobView{Summary: archiveworkspace.JobSummary{JobID: "JOB-HISTORIC-QC", Revision: 11, CurrentStepID: "qc", StepState: workflow.Failed, LastEventAt: now},
+			Steps: []archiveworkspace.StepStatus{{ID: "qc", State: workflow.Failed, LastEventAt: now}}}
+		if err := store.Replace(ctx, view); err != nil {
+			t.Fatal(err)
+		}
+		diag, err := service.Diagnose(ctx, archivistruntime.WorkReference{Kind: archivistruntime.WorkJob, WorkID: view.Summary.JobID, Revision: 11})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := diag.Jobs[0]
+		if len(d.FailureEvidence) != 0 || len(d.Intervals) != 0 || len(diag.RecoveryActions) != 0 || d.ErrorClass != "" || hasFact(diag.Facts, "REPORTED_FAILURE") {
+			t.Fatalf("invented failure detail: %+v", diag)
+		}
+		missing := map[string]bool{}
+		for _, g := range d.EvidenceGaps {
+			missing[g.Kind] = g.Unobserved && g.LastKnown != nil && g.LastKnown.Code == "STEP_STATE_OBSERVED" && g.LastKnown.ObservedAt.Equal(now)
+		}
+		if !missing["ATTEMPT_TIMING"] || !missing["FAILURE_DETAIL"] {
+			t.Fatalf("historical gaps=%+v", d.EvidenceGaps)
+		}
+	})
 }

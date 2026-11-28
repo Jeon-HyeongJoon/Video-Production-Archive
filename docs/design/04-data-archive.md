@@ -1,6 +1,6 @@
 # 04. 데이터와 아카이브 설계
 
-후속 layout v4는 한 행사 폴더 안에 VJ 합본·위치별 녹화와 각각의 자막·메타데이터를 게시하는 설계다. v1~3의 현재 계약과 v4의 호환·동시 게시 경계는 [행사별 목적지 설계](17-source-classification-policy.md#3-실행과-목적지)에서 대조한다.
+행사 목적지를 고정한 ArchiveRun은 layout v4로 한 행사 폴더에 VJ 합본·위치별 녹화와 각각의 자막·메타데이터를 게시한다. v1~3의 현재 계약과 v4의 호환·동시 게시 경계는 [행사별 목적지 설계](17-source-classification-policy.md#3-실행과-목적지)에서 대조한다.
 
 ## 1. 저장 책임
 
@@ -150,7 +150,7 @@ layout v1은 기존 기록의 읽기 호환과 복원을 위해 유지한다.
 
 패키지 ID는 멱등성과 참조 무결성을 위한 불변 기계 식별자이고 디렉터리는 ID의 처리 날짜로 `YYYY/MM/DD`까지 나눈다. 결과 영상은 단일 입력이면 원래 영상명의 확장자를 `.mp4`로 바꾸고, 여러 컷 통합이면 MediaFolder의 마지막 이름을 사용한다. Windows 금지문자·예약어·후행 점과 공백·과도한 길이는 결정적으로 안전한 이름으로 정규화한다. `metadata.json`은 처리 날짜, MediaFolder, 표시명, 실제 결과 영상 파일명과 함께 원래 이름·전체 상대경로·패키지 ID를 보존하므로 사람이 읽는 이름을 바꾸어도 identity를 잃지 않는다. `ARC-013`
 
-새 기본 게시 형식인 layout v3의 구조는 다음과 같다. 저장소 root 바로 아래 결과 폴더 하나만 두고, 사람이 직접 쓰는 결과 영상·영상 정보·텍스트·자막만 공개한다. 복구·무결성·리비전 계약은 숨김 문서 하나로 합친다. `packages/YYYY/MM/DD`, `revisions/<revision>` 같은 공개 하위 디렉터리는 만들지 않는다. 기존 layout v1·v2 패키지는 자동 이동하거나 이름을 바꾸지 않고 reader를 유지한다. `ARC-015`
+행사 목적지가 없는 실행 명세는 저장된 메타데이터 출력 경로에 맞춰 v1·v2·v3를 선택한다. 완료 보고 전에 중단되어도 같은 명세의 재전송은 원본 참조·영상 해시·현재 복구 문서가 일치하는 최초 리비전을 재사용한다. 아래는 v3의 배치다. `ARC-029` 저장소 root 바로 아래 결과 폴더 하나만 두고, 사람이 직접 쓰는 결과 영상·영상 정보·텍스트·자막만 공개한다. 복구·무결성·리비전 계약은 숨김 문서 하나로 합친다. `packages/YYYY/MM/DD`, `revisions/<revision>` 같은 공개 하위 디렉터리는 만들지 않는다. 기존 layout v1·v2 패키지는 자동 이동하거나 이름을 바꾸지 않고 reader를 유지한다. `ARC-015`
 
 ```text
 <아카이브 저장소>/
@@ -171,11 +171,13 @@ layout v3의 결과 폴더 이름은 `처리일_사람이 읽는 결과명__패�
 
 Archive Intake의 1단계 결과는 담당자가 고른 `ARCHIVE_PRIMARY`에 ArchivePackage로 게시한다. 한 벌의 checksum 기록까지 검증되면 `STORED`, 즉 보관됨이다. 2단계 Transcript·TranscriptText·Subtitle은 확정 전 패키지에 checksum manifest가 다른 새 리비전으로 추가한다. 이 추가 명령은 기준 package revision과 1단계에서 검증된 metadata 상대경로를 실행 명세에 고정한다. 게시 뒤 결과 보고가 끊겨 같은 기준 revision·같은 세 sidecar checksum으로 재실행되면 이미 게시된 바로 다음 리비전을 검증해 같은 결과로 반환하고, 더 뒤의 리비전이나 다른 파일은 오래된 요청의 성공으로 간주하지 않는다. 따라서 layout v1·v2의 `metadata.json`과 layout v3의 `.archive-package.json`을 추측으로 바꾸지 않으며 재전송이 리비전을 하나 더 만들지 않는다. ArchiveCatalog는 같은 `ARCHIVE_PRIMARY`를 쓰는 작업과 원본 드라이브를 가리지 않고 최상단 `archive-catalog.csv` 하나에 누적한다. Worker와 process가 달라도 같은 StorageRoot의 잠금 파일을 배타적으로 잡은 뒤 현재 투영을 읽고 병합해 `archive-catalog.csv.partial`에 작성·동기화·검증한 뒤 `os.Root.Rename`으로 원자 교체한다. 기존 `catalog/<원본 드라이브 ID>.csv`가 있고 최상단 파일이 없으면 첫 게시에서 행을 병합하고 기존 파일은 복구 근거로 유지한다. `ORG-008~009`, `ARC-011`
 
+layout v4에서 정리 명세의 `occasion_id`와 영상별 `<행사>/<채널>.json`이 게시 위치를 고정한다. `event.json`은 현재 채널 문서의 파일명·패키지 ID·SHA-256을 묶는다. 합본의 입력 순서와 경계는 채널 문서의 `source_timeline`에 보존한다. 패키지 처리일과 원본 생성 시각·원래 이름·상대경로는 독립 필드다. 전사는 같은 stem의 `.transcript.json`, `.txt`, `.srt`를 추가한다. 루트 CSV의 한 행은 한 영상을 가리킨다. 같은 행사의 행은 폴더가 같고 패키지 ID와 영상 경로가 다르다. `ARC-026~028` [행사 게시와 중단 복구](18-destination-metadata.md#4-행사별-메타데이터)
+
 layout v3에서는 검색과 상세 provenance의 범위를 분리한다. 루트 `archive-catalog.csv`는 ArchivePackage, 즉 결과 폴더 하나당 한 행인 저장소 전체 검색 projection이다. 패키지 폴더의 `video-info.csv`는 그 결과를 만든 OriginalAsset 하나당 한 행인 상세 기록이며 다중 소스 결과는 여러 행을 가진다. `.archive-package.json`은 검색 인덱스가 아니라 package identity·layout version·현재 revision·원본 참조·provenance·복구에 필요한 기계 계약이다. 따라서 실제 매핑은 `결과 폴더 1 = ArchivePackage 1 = 결과 영상 1 = 루트 CSV 행 1`이고, 그 안의 `video-info.csv`만 `OriginalAsset N`을 표현한다. `MED-008`, `ORG-015`
 
 `archive-media catalog verify`는 root의 1단계 결과 폴더만 열어 layout version에 맞는 복구 문서와 checksum을 검증하고 package ID, current revision, 결과 영상 정확히 하나, `video-info.csv` 원본 수와 루트 CSV 행을 양방향으로 대조한다. 누락·고아·중복·값 불일치·잘못된 깊이를 각각 `CATALOG_MISSING`, `CATALOG_ORPHAN`, `CATALOG_MISMATCH`, `LAYOUT_INVALID`로 보고하고 어떤 파일도 바꾸지 않는다. `archive-media catalog rebuild`는 유효한 versioned 복구 문서에서 루트 CSV 전체를 임시 파일로 다시 만든 뒤 schema·행 유일성·모든 폴더의 1:1 대응을 검증하고 원자 교체한다. 패키지 폴더를 수정·삭제하지 않는다. `ARC-017~018`
 
-Core 메타데이터 round-trip 계약은 `ARC-005`, manifest 계약은 `ARC-003`이다. SQLite와 디렉터리를 사용하는 sidecar package import prototype은 있으나 Control의 복원 명령에 연결되지 않았으므로 `ARC-007`은 planned다.
+Core 메타데이터 round-trip 계약은 `ARC-005`, manifest 계약은 `ARC-003`이다. 목적지별 Control 저장·복원 명령과 버전별 복원 범위는 §8의 `ARC-007`을 따른다.
 
 v3 검증·재생성은 원본별 CSV의 각 열을 복구 문서와 대조하고 충돌한 행 순번과 열 이름을 기록한다. v2에서 현재 포인터 교체가 중단된 리비전은 다음 시도의 시각이 바뀌어도 최초 불변 metadata의 시각으로 재개한다. [목적지 검증과 복구 계약](18-destination-metadata.md)
 
@@ -196,11 +198,51 @@ v3 검증·재생성은 원본별 CSV의 각 열을 복구 문서와 대조하�
 
 확정 후 수정은 기존 ArchivePackage를 덮어쓰지 않고 새 패키지가 이전 패키지를 대체하는 관계를 만든다.
 
-확정은 브라우저가 증적 payload를 올리거나 상태만 바꾸는 동기 API가 아니다. 담당자가 다른 물리 장치의 `ARCHIVE_MIRROR` 또는 `BACKUP_OFFSITE`를 고르면 Worker가 현재 리비전을 복제하고 양쪽 manifest·sidecar·QC를 검증한다. 그 manifest digest에 묶인 사람 Approval을 별도 ActionCard 조작으로 남긴 뒤 `CommitArchive`가 양쪽 current projection을 신규 임시 파일에 쓰고 검증한 후 교체한다. 복제·검증·승인·확정은 각각 멱등키 기록을 남기며, 어느 단계든 실패하면 `STORED`를 유지한다. 이 수직 흐름은 실제 서로 다른 두 물리 장치 acceptance 증적을 남기기 전까지 `ARC-012` planned로 둔다.
+### 7.1 담당자와 Worker의 실행 경로
+
+같은 Windows 호스트에 Control과 별도 `archive-media` 프로세스를 두고 등록된 로컬 `ARCHIVE_PRIMARY`와 담당자가 고른 `ARCHIVE_MIRROR` 또는 `BACKUP_OFFSITE`를 사용한다. 담당자는 완료된 Folder Job ID, 게시 package ID와 해당 Job의 QC 출력 ID를 고른다. Worker는 설정의 Storage 역할·Volume·물리 장치 관계를 확인하고, 열린 StorageRoot 디렉터리 handle에서 volume GUID와 단일 disk extent를 조회해 물리 디스크의 serial 기반 identity를 양쪽에서 관찰한다. 물리 장치를 식별할 수 없는 Storage와 네트워크·가상 디스크, 같은 물리 디스크의 두 파티션에는 이 확정 경로를 제공하지 않는다.
+
+```powershell
+archive-media preservation review -config test-control.yaml -job JOB_ID -package PACKAGE_ID -qc QC_OUTPUT_ID -primary PRIMARY_ID -replica MIRROR_ID -wait
+```
+
+Worker는 완료 Step의 출력 기록에서 QC 파일 위치와 SHA를 읽고, 실제 결과 영상 SHA·게시 profile·QC 측정값·전체 디코드 통과를 대조한다. 실행 명세는 package ID, 배치 형식, 상대 폴더와 metadata 파일, 콘텐츠 리비전과 SHA, 두 Storage와 실제 디스크, QC Job·출력·SHA 및 v4 행사 identity를 고정한다. 명세 SHA가 승인 카드 ID다. 담당자는 명령이 표시한 `/archive-commit/<카드 ID>`를 Control의 Origin에서 열고 대상·장치·QC를 확인해 승인 사유를 기록한다. Control은 요청 본문에서 배우나 증적을 받지 않고 현재 사람 principal과 CSRF를 확인한다. 승인 Command는 명세와 최신 관측이 일치할 때 카드 aggregate의 다음 sequence에 불변 Approval·Event·receipt를 함께 기록한다. 이 조작에는 복제 권한을 가진 파일 쓰기 단계가 없다.
+
+Worker는 승인 후 아래 절차를 실행한다. 프로세스가 중단되었거나 검토 명령에서 `-wait`를 생략했으면 같은 명세로 재개한다.
+
+```powershell
+archive-media preservation apply -config test-control.yaml -card CARD_SHA256
+```
+
+1. 승인된 명세와 현재 장치·콘텐츠를 대조한다. 다른 장치의 기존 복제본은 현재 리비전, 채널 또는 복구 문서 내용, 영상과 모든 sidecar의 크기·SHA가 맞을 때만 사용한다. 일치하지 않는 기존 파일은 충돌로 보고한다.
+2. 복제본이 없으면 Worker가 검증된 파일을 임시 위치에 복제한다. v3는 복구 문서와 영상·영상 정보 및 현재 전사 sidecar를 검증하고, 이전 리비전 기록을 포함한 문서를 함께 복제한다. v4는 선택한 채널만 복제하고 해당 장치의 행사 manifest와 기존 형제 채널을 보존한다. v1·v2는 기존 읽기·복구 계약을 사용하며 이 명령은 쓰기 전에 거절한다.
+3. Worker는 양쪽 매체에서 파일을 다시 읽은 뒤 `archive.ValidateCommit`으로 QC, Approval, sidecar, manifest, 독립 물리 장치 두 개의 관측을 확인한다. 주본에 복구 의도를 저장해 해당 콘텐츠의 후속 수정을 막고 복제본, 주본 순서로 현재 문서를 교체한다. v3는 승인한 콘텐츠 리비전과 SHA가 유지된다. v4는 상태와 영수증을 포함하는 새 채널 리비전과 SHA를 각 장치의 `event.json`에 마지막으로 게시한다. 영수증에는 **승인한 이전 채널 리비전과 SHA**가 남는다. 형제 채널이 늘어도 선택한 콘텐츠의 승인은 유지된다.
+4. 서로 다른 장치에서 두 번의 rename이 일어나므로 그 사이의 중단은 복제본만 COMMITTED이고 주본은 STORED인 중간 상태를 남길 수 있다. 같은 카드 실행이 양쪽을 재검증하고 미완료 교체와 catalog 병합을 마친다. 마지막으로 두 현재 projection과 catalog 게시를 확인한 뒤에만 Worker가 Control에 완료 영수증을 기록한다. 작업 공간의 보존 완료는 이 영속 Event를 사용한다. 완료 뒤의 재전송도 실제 복제본을 다시 읽으므로 파일이 손상되면 실패한다.
+
+`ARC-031` 통합 검증은 v3·v4와 형제 채널, 카드 승인, 중단·재실행, 복제본 손상을 다룬다. `ARC-012`의 양성 하드웨어 인수는 서로 다른 쓰기 가능한 테스트 물리 디스크 두 개가 있을 때 진행한다. Windows C: 테스트 저장소와 D: DATA18 원본 전용 구성에서는 같은 장치 거절만 실측할 수 있다. 독립된 두 장치 시험에서는 C: scratch의 격리 Control·DB와 실제 QC 통과 Job을 준비하고 두 번째 디스크의 전용 `archive-preservation-test` root를 등록한다. 위 명령에서 `-wait`를 생략하고 담당자가 카드에서 승인한 뒤 Windows의 `ARCHIVE_PRESERVATION_TWO_DISK=1`과 `ARCHIVE_PRESERVATION_CONFIG`, `_MEDIA_EXE`, `_CARD`, `_PRIMARY`, `_REPLICA`(같은 접두어)를 설정한다. `go test -count=1 -v ./cmd/archive-media -run TestWindowsApplyApprovedCardAcrossTwoPhysicalDevices`는 실제 Worker 프로세스를 두 번 시작해 동일 영수증을 확인한다. D:의 물리 장치는 시험의 쓰기 대상에서 제외한다. 다른 호스트의 Control DB에 접근하지 않는 원격 큐 Worker 지원은 후속 통합 범위다.
 
 ## 8. DB 재구축
 
-중앙 DB를 잃은 경우 ArchiveCatalog를 빠른 목록으로 읽되 진실로 간주하지 않는다. layout version별 복구 문서와 checksum을 검증하고 `video-info.csv`의 OriginalAsset 참조를 복원한 뒤 ArchiveCatalog를 대조하거나 다시 만든다. layout v2·v3 대조와 재생성은 typed MediaOperation과 CLI에 연결되어 있다. import는 기존 ID와 checksum이 같은 항목은 멱등하게 병합하고 충돌은 자동 덮어쓰기하지 않으며 과거 Event를 중복 생성하지 않는다. 이 import 흐름은 제품 명령과 실제 패키지에 연결하는 integration test가 생길 때까지 `ARC-007` planned다. `ARC-017~018`
+Control에서 로컬로 열 수 있는 `ARCHIVE_PRIMARY`를 선택한다. 정상 DB와 작업 결과가 있을 때 첫 명령을 실행한다. 재해 복구 시 새 구성의 `database.path`에 빈 SQLite 경로를 지정하고 동일한 Storage ID와 복구할 목적지를 연결한다. `ARC-007`
+
+```sh
+archive-control recovery save -config control.yaml -storage archive-primary
+archive-control recovery restore -config recovery.yaml -storage archive-primary
+```
+
+저장은 결과 문서와 영상·sidecar checksum을 대조한 뒤 각 패키지에 연결된 OriginalAsset과 등록 InputFileObservation, 생산 Job의 게시 출력과 영속 Event를 SQLite의 한 시점에서 읽는다. Control 게시 출력이 있으면 현재 결과 문서 또는 보존 확정 직전의 동일 내용과 해시를 대조한다. 등록·생산 기록이 없는 과거 패키지는 어떤 기록이 누락됐는지 표시한다. 목적지 root의 `.archive-recovery.json`에는 Storage ID와 패키지별 리비전·내용 지문, 등록·생산 근거와 Event가 담긴다. 파일을 동기화하고 다시 읽어 검증한 뒤 원자 교체한다. 추가 게시 또는 STT 리비전이 완료되면 저장 명령을 다시 실행한다.
+
+| 목적지에 있는 근거 | SQLite에서 복원하는 범위 |
+| --- | --- |
+| v1의 current와 리비전별 manifest·metadata·events.jsonl | 패키지 상태, 리비전 metadata, 원본 참조, 현재 파일 경로·크기·checksum, 리비전별 실제 게시 표식 |
+| v2의 current·metadata·manifest·video-info.csv와 이전 리비전 파일 | 현재 파일과 원본 상세 열을 검증하고 리비전 metadata와 누적 events.jsonl에 남은 게시 표식을 복원 |
+| v3의 .archive-package.json과 공개 파일 | 패키지와 원본·파일의 관계, 문서의 리비전·manifest·내장 전사 기록. 별도 Event 행은 0개 |
+| v4의 event.json과 채널 문서·파일 | 행사 ID와 채널별 패키지, 현재 상태·원본·파일·채널 문서에 기록된 검사·타임라인·자막 근거. event.json은 행사 색인으로 읽으며 별도 Event 행은 0개 |
+| 목적지의 .archive-recovery.json | 등록 관측과 OriginalAsset을 Control 카탈로그에, 생산 Job Event를 원래 ID·감사 문맥·내용·순서로 도메인 이벤트 테이블에, Job·Step과 출력의 관계를 패키지에 복원 |
+
+목적지별 패키지 문서와 원본·파일·리비전 표식은 `recovered_archive_packages`, `recovered_archive_sources`, `recovered_archive_files`, `recovered_archive_revision_events`에서 조회한다. `recovered_archive_producers`에는 저장 당시 확인한 생산 Job과 출력의 관계가 있다. 복구 문서가 없는 과거 목적지는 결과에 패키지별 근거 경로와 누락된 등록·명령 Event를 표시한다. 저장 뒤 새로 게시된 패키지는 목적지 기록을 읽고 저장 당시의 생산 근거가 없다고 표시한다. 리비전 표식에서 actor·command ID를 추론하지 않는다.
+
+복원은 현재 목적지의 패키지를 모두 검증한 뒤 한 SQLite transaction으로 병합한다. 손상된 복구 문서, 출처·리비전·내용 지문 충돌, 쓰기 실패가 발생하면 그 복원의 모든 업무 기록을 되돌린다. 같은 ID와 같은 내용의 재생은 기존 기록을 보존한다. 재해 복구 범위는 게시와 생산 이력이며 실행 가능한 Job 상태, 승인, 실행 리스와 명령 영수증은 전체 Control DB 백업의 범위다. 검색용 ArchiveCatalog의 대조·재생성은 `ARC-017~018`에서 수행한다.
 
 ### 게시 후 완료 보고가 중단된 개별 파일
 

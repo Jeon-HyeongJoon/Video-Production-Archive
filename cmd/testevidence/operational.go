@@ -16,12 +16,12 @@ import (
 
 // Use requirement IDs so renaming or moving a test follows the reviewed catalog.
 var operationalIDs = []string{
-	"INT-001", "ORG-001", "ORG-002", "ORG-019", "ORG-021", "ORG-023", "ORG-024", "ORG-025", "ORG-026", "ORG-027", "ORG-028", "ORG-029",
-	"APP-006", "APP-011", "RND-005", "RND-006", "RND-007", "QCT-002", "QCT-005",
-	"APP-008", "AUD-002", "TRN-002", "TRN-006", "TRN-008", "TRN-009", "TRN-010", "SUB-001", "SUB-002",
-	"ARC-011", "ARC-016", "ARC-017", "ARC-018", "ARC-021", "ARC-022", "ARC-023", "ARC-024", "ARC-025", "DSH-046", "DSH-054", "DSH-055",
-	"DSH-006", "DSH-027", "DSH-028", "DSH-037", "DSH-056", "DSH-057", "MCP-011", "MCP-012", "MCP-014", "MCP-015", "MCP-017", "MCP-018", "MCP-019", "MCP-020", "MCP-021", "MCP-022",
-	"OBS-003", "OBS-004", "WRK-018", "WRK-022",
+	"INT-001", "ORG-001", "ORG-002", "ORG-007", "ORG-019", "ORG-021", "ORG-023", "ORG-024", "ORG-025", "ORG-026", "ORG-027", "ORG-028", "ORG-029", "ORG-030", "ORG-031",
+	"APP-006", "APP-011", "RND-005", "RND-006", "RND-007", "RND-008", "QCT-002", "QCT-005", "QCT-006",
+	"APP-008", "SPH-002", "SPH-003", "SPH-004", "SPH-005", "AUD-002", "TRN-002", "TRN-006", "TRN-008", "TRN-009", "TRN-010", "TRN-011", "TRN-012", "TRN-013", "TRN-007", "SUB-001", "SUB-002",
+	"ARC-007", "ARC-011", "ARC-016", "ARC-017", "ARC-018", "ARC-021", "ARC-022", "ARC-023", "ARC-024", "ARC-025", "ARC-026", "ARC-027", "ARC-028", "ARC-029", "ARC-030", "ARC-031", "DSH-046", "DSH-054", "DSH-055",
+	"DSH-006", "DSH-027", "DSH-028", "DSH-037", "DSH-056", "DSH-057", "DSH-058", "DSH-059", "DSH-060", "DSH-061", "MCP-011", "MCP-012", "MCP-014", "MCP-015", "MCP-017", "MCP-018", "MCP-019", "MCP-020", "MCP-021", "MCP-022", "MCP-023",
+	"OBS-003", "OBS-004", "OBS-005", "OBS-013", "OBS-014", "OBS-015", "WRK-018", "WRK-022",
 }
 
 func checkOperational(catalogPath, inputPath string, ids []string) error {

@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
@@ -42,6 +44,7 @@ func MaterializeDependentStepExecutionSpec(request MaterializeRequest) (StepExec
 	profileReference := ""
 	var allOutputs []StepOutput
 	outputOriginals := make(map[string]string)
+	speechParents := make(map[string]string)
 	for index, value := range completed {
 		if strings.TrimSpace(value.StepID) == "" || value.Spec.Validate() != nil || value.OutputRecord.ValidateFor(value.Spec) != nil ||
 			value.Spec.JobID != request.JobID || value.Spec.TemplateName != request.TemplateName || value.Spec.StepID != value.StepID {
@@ -52,11 +55,25 @@ func MaterializeDependentStepExecutionSpec(request MaterializeRequest) (StepExec
 			profileReference = parameters.SelectedProfileReference
 		} else if value.Spec.Parameters.OrganizationDecisionID != parameters.OrganizationDecisionID ||
 			value.Spec.Parameters.WorkspaceDriveID != parameters.WorkspaceDriveID ||
-			value.Spec.Parameters.InputRevision != parameters.InputRevision {
+			value.Spec.Parameters.InputRevision != parameters.InputRevision ||
+			value.Spec.Parameters.OccasionID != parameters.OccasionID ||
+			!maps.Equal(value.Spec.Parameters.OccasionMetadataPaths, parameters.OccasionMetadataPaths) {
 			return StepExecutionSpec{}, ErrCannotMaterializeStepExecutionSpec
 		}
 		allOutputs = append(allOutputs, value.OutputRecord.Outputs...)
+		// Historical recovery reconstructs the exact digest of the failed
+		// transcript spec. Add parent IDs only to jobs with measured speech.
+		speechStep := value.Spec.Operation == OperationExtractSpeechAudio || value.Spec.Operation == OperationTranscribeAudio
+		measured := speechStep && slices.ContainsFunc(value.Spec.Parameters.SourceInputs, func(in InputReference) bool { return in.SpeechAssessment != nil })
 		for _, target := range value.Spec.Outputs {
+			if measured && (target.Kind == OutputAudio || target.Kind == OutputTranscript) {
+				for _, input := range value.Spec.Inputs {
+					if input.OriginalAssetID == target.OriginalAssetID {
+						speechParents[target.ID] = input.ArtifactID
+						break
+					}
+				}
+			}
 			if target.OriginalAssetID != "" {
 				outputOriginals[target.ID] = target.OriginalAssetID
 			}
@@ -102,21 +119,28 @@ func MaterializeDependentStepExecutionSpec(request MaterializeRequest) (StepExec
 		if len(inputs) == 0 {
 			inputs = append(inputs, originalInputs...)
 		}
+		addPackage := func(discriminator, originalID string, sources []InputReference) error {
+			packageID := stableArchivePackageID(parameters.ArchiveDate, parameters.OrganizationDecisionID, discriminator)
+			metadataPath := parameters.OccasionMetadataPaths[originalID]
+			if parameters.OccasionID == "" {
+				directory, err := flatPackageDirectory(packageID, parameters.MediaFolder, sources)
+				if err != nil {
+					return err
+				}
+				metadataPath = path.Join(directory, ".archive-package.json")
+			}
+			outputs = append(outputs, OutputTarget{ID: packageID, Kind: OutputOrganizedMedia, StorageID: parameters.ArchiveStorageID, RelativePath: metadataPath, OriginalAssetID: originalID})
+			return nil
+		}
 		if parameters.SourceTimeline != nil {
-			packageID := stableArchivePackageID(parameters.ArchiveDate, parameters.OrganizationDecisionID, parameters.SourceTimeline.ID)
-			directory, err := flatPackageDirectory(packageID, parameters.MediaFolder, originalInputs)
-			if err != nil {
+			if err := addPackage(parameters.SourceTimeline.ID, "", originalInputs); err != nil {
 				return StepExecutionSpec{}, ErrCannotMaterializeStepExecutionSpec
 			}
-			outputs = append(outputs, OutputTarget{ID: packageID, Kind: OutputOrganizedMedia, StorageID: parameters.ArchiveStorageID, RelativePath: path.Join(directory, ".archive-package.json")})
 		} else {
 			for _, original := range originalInputs {
-				packageID := stableArchivePackageID(parameters.ArchiveDate, parameters.OrganizationDecisionID, original.OriginalAssetID)
-				directory, err := flatPackageDirectory(packageID, parameters.MediaFolder, []InputReference{original})
-				if err != nil {
+				if err := addPackage(original.OriginalAssetID, original.OriginalAssetID, []InputReference{original}); err != nil {
 					return StepExecutionSpec{}, ErrCannotMaterializeStepExecutionSpec
 				}
-				outputs = append(outputs, OutputTarget{ID: packageID, Kind: OutputOrganizedMedia, StorageID: parameters.ArchiveStorageID, RelativePath: path.Join(directory, ".archive-package.json"), OriginalAssetID: original.OriginalAssetID})
 			}
 		}
 	case "audio":
@@ -199,6 +223,11 @@ func MaterializeDependentStepExecutionSpec(request MaterializeRequest) (StepExec
 	}
 	if len(inputs) == 0 || len(outputs) == 0 {
 		return StepExecutionSpec{}, ErrCannotMaterializeStepExecutionSpec
+	}
+	for i := range inputs {
+		if id := speechParents[inputs[i].ArtifactID]; id != "" {
+			inputs[i].ParentArtifactID = id
+		}
 	}
 	return NewStepExecutionSpec(StepExecutionSpec{
 		JobID: request.JobID, StepID: request.StepID, TemplateName: request.TemplateName, Operation: operation,

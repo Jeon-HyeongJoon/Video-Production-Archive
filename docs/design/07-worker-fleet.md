@@ -152,6 +152,10 @@ Control은 Worker의 service credential과 단조 증가 snapshot ID를 검증�
 
 배정된 Worker는 outbound claim으로 자신의 `RESERVED` Step 하나를 `RUNNING`으로 확정한다. claim과 결과 API는 매 요청의 Worker credential을 다시 검증하고, 결과는 현재 ExecutionLease owner와 fencing token이 일치할 때만 수락한다. Step 시작·성공·분류된 실패·취소 정산·lease 만료 복구의 결정적 상태 전이는 Core `WorkerLifecycleHandler`가 staged Job state와 Event로 만들며 SQLite Adapter는 Job state를 직접 바꾸지 않는다. staged change, 결과 receipt, Event·Command 기록, ResourceReservation·device reservation·lease 해제는 같은 SQLite transaction에서 정산한다. 응답을 받지 못해 같은 token과 같은 결과를 다시 보내면 저장된 receipt를 반환하고, 내용이 바뀌었거나 이미 다른 token으로 넘어간 결과는 `STALE_FENCING_TOKEN`으로 거부한다. `WRK-009`
 
+### 발화 검사 실행 환경
+
+`archive-media runner`와 로컬 검사를 수행하는 Control의 실행 환경에 `ARCHIVE_SPEECH_PYTHON`과 `ARCHIVE_SPEECH_MODEL` 절대경로를 설정한다. 설치기는 CPython 3.11/3.12 환경에 고정된 LiteRT와 YAMNet 모델을 준비한다. Worker는 설정된 FFmpeg를 사용하고 로컬 Control은 ffprobe와 같은 디렉터리의 FFmpeg 또는 `ARCHIVE_SPEECH_FFMPEG`를 사용한다. 실행 시에는 모델을 다운로드하지 않는다. 모델·디코더 부재와 불완전한 검사는 원본에 연결된 검토 사유로 남긴다. [설치기](../../deploy/speech-activity/install.py)
+
 ### 4.1 실행 명세와 출력 기록
 
 Worker가 Step 이름을 보고 입력 경로나 Profile을 추측하게 하지 않는다. Control은 배정 전에 versioned `StepExecutionSpec`을 Step에 확정하고 claim 응답에 spec digest와 함께 전달한다. 명세에는 다음 값만 허용한다. `WRK-010`
@@ -182,7 +186,12 @@ profile reference와 operation별 typed parameter
 
 외부 미디어 process는 Worker 로컬의 별도 `StorageRoot`에 실행 경계별 `ProcessLogArtifact`를 쓴다. 실행 중 출력은 같은 실행 ID의 `.partial` 파일에 단일 파일 상한까지만 쓰고, 실패 뒤 sync·hash 검증과 Storage 단위 quota lock을 거쳐 `.log`로 게시한다. 새 실행 전과 실패 게시 직전에 보존 기간과 총량을 넘는 오래된 완성 log부터 제거하므로 동시 실패가 총량 경계를 우회하지 않는다. 성공한 실행과 게시 실패의 임시 log는 제거하고 검증된 실패 실행만 raw 파일을 유지한다. Worker 결과에는 raw 파일 경로나 process 인수를 넣지 않고 Job·Step·operation·fencing token으로 계산한 ID, `evidence://process-log/<ID>` reference, digest, 기록량·전체량·잘림 상태와 비밀값·절대경로를 제거한 제한 tail을 보낸다. 로컬 게시를 완료하지 못해도 process 실행 결과는 잃지 않으며 가용 상태를 `CAPTURE_FAILED`로 보고한다. `WRK-019`
 
-공통 실행기의 단계 진입은 측정된 처리율을 유지한다. FFmpeg가 내는 출력 millisecond는 시퀀스 결과의 시간축에 속한다. STT는 입력 순번·청크 순번·원본 범위와 whisper.cpp가 알린 숫자 진행만 전송한다. 전사 stdout은 로컬 process log에서도 제외하고 stderr 상세는 Worker 로컬에만 보관한다. Control은 이전 Worker의 전사 상세 tail도 숨긴다. Worker는 실제 stderr의 고정 형식과 요청한 청크의 출력 인수가 일치할 때만 JSON 쓰기 열기 실패를 기록한다. Windows에서는 요청한 JSON의 UTF-16 길이와 확장 경로 인수 사용 여부를 함께 기록한다. 출력 열기 실패 직후 StorageRoot에서 대상이 디렉터리로 확인되면 충돌 사실도 기록하고 기존 항목을 보존한다. 엔진이 모델 서명을 거부한 경우를 구분한다. 일치하는 관측이 없는 종료 코드는 일반 엔진 종료로 보존한다. 잘못된 WAV, 엔진 종료, JSON 누락·검증 실패, 게시 실패는 구체적인 원인 코드로 구분한다. Adapter는 같은 실행 토큰으로 재전송해도 각 subprocess에 독립된 임시 출력 경로를 부여한다. 직전 실행의 원시 JSON이 남거나 늦게 도착해도 현재 엔진이 요청받은 파일을 만들지 않으면 `WHISPER_OUTPUT_UNAVAILABLE`로 기록한다. Adapter는 JSON 디코딩 전에 원시 응답의 UTF-8을 검사한다. 손상 응답은 `WHISPER_OUTPUT_INVALID`로 기록하고 새 Transcript를 게시하지 않아 이전 패키지 리비전과 카탈로그가 유지된다. [진행 수집과 비용 기준](10-capabilities-observability.md#32-수집-비용과-관측-누락) · `TRN-008~009`, `OBS-011`
+공통 실행기의 단계 진입은 측정된 처리율을 유지한다. FFmpeg가 내는 출력 millisecond는 시퀀스 결과의 시간축에 속한다. STT는 입력 순번·청크 순번·원본 범위와 whisper.cpp가 알린 숫자 진행만 전송한다. 전사 stdout은 로컬 process log에서도 제외하고 stderr 상세는 Worker 로컬에만 보관한다. Control은 이전 Worker의 전사 상세 tail도 숨긴다. Worker는 실제 stderr의 고정 형식과 요청한 청크의 출력 인수가 일치할 때만 JSON 쓰기 열기 실패를 기록한다. Windows에서는 요청한 JSON의 UTF-16 길이와 확장 경로 인수 사용 여부를 함께 기록한다. 출력 열기 실패 직후 StorageRoot에서 대상이 디렉터리로 확인되면 충돌 사실도 기록하고 기존 항목을 보존한다. 엔진이 모델 서명을 거부한 경우를 구분한다. 일치하는 관측이 없는 종료 코드는 일반 엔진 종료로 보존한다. 잘못된 WAV, 엔진 종료, JSON 누락·검증 실패, 게시 실패는 구체적인 원인 코드로 구분한다. Adapter는 같은 실행 토큰으로 재전송해도 각 subprocess에 독립된 임시 출력 경로를 부여한다. 직전 실행의 원시 JSON이 남거나 늦게 도착해도 현재 엔진이 요청받은 파일을 만들지 않으면 `WHISPER_OUTPUT_UNAVAILABLE`로 기록한다. Adapter는 원시 JSON의 문자 인코딩과 필드 경계를 대조한다. 손상 위치를 특정할 수 없거나 게시 가능한 구간이 없는 응답은 `WHISPER_OUTPUT_INVALID`로 기록하고 새 Transcript를 게시하지 않아 이전 패키지 리비전과 카탈로그가 유지된다. [진행 수집과 비용 기준](10-capabilities-observability.md#32-수집-비용과-관측-누락) · `TRN-008~009`, `OBS-011`
+
+Windows의 whisper.cpp는 파일 인수를 로컬 문자셋으로 해석할 수 있다. Worker는 비ASCII 경로가 있으면 같은 출력 Storage의 전용 작업 디렉터리에서 엔진용 ASCII 인수를 준비한다. 검증한 절대경로나 같은 파일을 가리키는 ASCII 상대경로를 우선 사용하고, 파일명까지 바뀌는 입력만 작업 사본으로 한 번 준비한다. WAV 사본의 크기와 SHA-256을 고정 입력과 대조한다. 청크들이 사본을 공유하고 완료·실패 후 정리한다. 전사와 SRT는 원래 게시 명세의 경로·ID로 검증한다. `TRN-012`
+
+Worker는 UTF-8 손상이 특정 전사 문구 안에만 있는지 원시 JSON 바이트로 확인한다. 같은 청크에 게시 가능한 구간이 있고 문제 문구의 양쪽 시각이 원본 PCM 범위에 있으면 해당 구간의 시각과 원래 JSON 문자열 바이트를 Transcript의 `undecodable_text`에 보존한다. 문구가 청크 경계를 걸치면 중간 시각으로 청크를 하나만 정하고 원래 양 끝 시각을 보존한다. 정상 청크는 기존 체크섬으로 재개하고, 판독 검토 항목이 있는 청크에는 이전 Worker가 해당 항목을 누락한 채 재사용할 수 없도록 별도 체크섬을 적용한다. 원시 바이트는 base64로 저장하며 진행 로그와 품질 요약에는 개수와 시각만 제공한다. 전체 JSON 구조나 문구 밖에 손상이 있거나 같은 청크에 정상 구간이 없으면 게시를 차단한다. `TRN-009`, `TRN-013`
+
 
 장시간 MediaOperation은 lease heartbeat와 별도로 제한된 빈도의 `StepProgressEvidence`를 제출한다. Worker가 현재 fencing token과 단조 증가 보고 순번으로 operation·계획/시작/완료/실패 상태·청크 순번과 전체 수·원본 시작/종료 millisecond·완료 비율을 보고하면 Control의 `WorkerLifecycleHandler`가 진행률·최근 관측 시각·변경 불가능한 증적과 Domain Event를 같은 Job transaction으로 확정한다. 같은 보고 재전송은 증적을 중복하지 않고 오래된 token은 거부한다. 이 구조에는 원문 stdout·stderr, 실행 인수, credential, 절대경로와 음성 내용이 없으며 작업 상세와 WorkDiagnostic이 같은 증적 ID를 읽는다. `WRK-017`
 

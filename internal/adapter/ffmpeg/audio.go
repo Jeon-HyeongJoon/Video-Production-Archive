@@ -21,6 +21,10 @@ var ErrAudioExtractionFailed = errors.New("ffmpeg audio extraction failed")
 type AudioRequest struct {
 	AudioArtifactID       string
 	OriginalAssetID       string
+	RootOriginalAssetIDs  []string
+	InputTimelineID       string
+	InputArtifactID       string
+	AudioStreamIndex      *int
 	ResolvedInputPath     string
 	TemporaryOutputPath   string
 	PublishedOutputPath   string
@@ -57,7 +61,7 @@ func (extractor *AudioExtractor) Extract(ctx context.Context, request AudioReque
 		return audio.AudioArtifact{}, err
 	}
 	artifactPath, pathOK := normalizeArtifactPath(request.ArtifactPath)
-	if strings.TrimSpace(request.AudioArtifactID) == "" || strings.TrimSpace(request.OriginalAssetID) == "" ||
+	if strings.TrimSpace(request.AudioArtifactID) == "" || (strings.TrimSpace(request.OriginalAssetID) == "" && len(request.RootOriginalAssetIDs) < 2) ||
 		strings.TrimSpace(request.ResolvedInputPath) == "" || strings.TrimSpace(request.TemporaryOutputPath) == "" ||
 		strings.TrimSpace(request.PublishedOutputPath) == "" || !pathOK ||
 		filepath.Clean(filepath.Dir(request.TemporaryOutputPath)) != filepath.Clean(filepath.Dir(request.PublishedOutputPath)) {
@@ -83,14 +87,38 @@ func (extractor *AudioExtractor) Extract(ctx context.Context, request AudioReque
 		"-i", request.ResolvedInputPath,
 		"-vn",
 	}
-	if profile.FilterGraph != "" {
-		arguments = append(arguments, "-af", profile.FilterGraph)
+	filterGraph := profile.FilterGraph
+	if request.AudioStreamIndex != nil {
+		if *request.AudioStreamIndex < 0 {
+			return audio.AudioArtifact{}, ErrInvalidRequest
+		}
+		arguments = append(arguments, "-map", "0:"+strconv.Itoa(*request.AudioStreamIndex))
+		// Keep the same media clock used to measure speech ranges, including
+		// leading silence when this particular stream starts after the video.
+		filterGraph = "aresample=async=1:first_pts=0"
+		if profile.FilterGraph != "" {
+			filterGraph += "," + profile.FilterGraph
+		}
+	}
+	if filterGraph != "" {
+		arguments = append(arguments, "-af", filterGraph)
 	}
 	arguments = append(arguments,
 		"-ac", strconv.Itoa(profile.Channels), "-ar", strconv.Itoa(profile.SampleRateHz),
 		"-c:a", profile.Codec, "-threads", strconv.Itoa(profile.ThreadCount), "-f", profile.Container,
 		request.TemporaryOutputPath,
 	)
+	origin := archive.Provenance{
+		OriginalAssetID: strings.TrimSpace(request.OriginalAssetID), RootOriginalAssetIDs: request.RootOriginalAssetIDs,
+		InputTimelineID: request.InputTimelineID, InputArtifactIDs: []string{}, ProcessingKind: vocabulary.ProcessingAudioExtract,
+		ProcessorVersion: extractor.processorVersion, ProfileVersion: profile.Reference(), CreatedBy: extractor.workerID, CreatedAt: extractor.clock(),
+	}
+	if request.InputArtifactID != "" {
+		origin.InputArtifactIDs = []string{request.InputArtifactID}
+	}
+	if !origin.ValidSource() {
+		return audio.AudioArtifact{}, ErrInvalidRequest
+	}
 	plan := execution.Plan{
 		Executable: extractor.executable, Arguments: arguments,
 		TemporaryOutput: request.TemporaryOutputPath, PublishedOutput: request.PublishedOutputPath,
@@ -108,15 +136,7 @@ func (extractor *AudioExtractor) Extract(ctx context.Context, request AudioReque
 	if err != nil || size <= 0 {
 		return audio.AudioArtifact{}, errors.Join(ErrAudioExtractionFailed, err)
 	}
-	artifact := archive.Artifact{
-		ID: strings.TrimSpace(request.AudioArtifactID), Path: artifactPath, Size: size, Checksum: checksum,
-		Origin: archive.Provenance{
-			OriginalAssetID: strings.TrimSpace(request.OriginalAssetID), InputArtifactIDs: []string{},
-			ProcessingKind: vocabulary.ProcessingAudioExtract, ProcessorVersion: extractor.processorVersion,
-			ProfileVersion: profile.Reference(), CreatedBy: extractor.workerID, CreatedAt: extractor.clock(),
-		},
-	}
-	result, err := audio.NewAudioArtifact(artifact, profile)
+	result, err := audio.NewAudioArtifact(archive.Artifact{ID: strings.TrimSpace(request.AudioArtifactID), Path: artifactPath, Size: size, Checksum: checksum, Origin: origin}, profile)
 	if err != nil {
 		return audio.AudioArtifact{}, err
 	}

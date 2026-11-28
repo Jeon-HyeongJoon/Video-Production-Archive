@@ -148,6 +148,15 @@ func TestArchiveOrganizationTemplatesKeepTranscriptionOutOfStageOneAndHoldForInp
 // Requirement: PIP-009
 func TestArchiveTranscriptionTemplateUsesSeparateJobAndRevisesPackageBeforeCatalog(t *testing.T) {
 	template := ArchiveTranscription()
+	for _, disposition := range []vocabulary.OrganizationDisposition{vocabulary.OrganizationAsIs, vocabulary.OrganizationRenderRecordings, vocabulary.OrganizationCompileSourceSequence} {
+		intake, err := ArchiveOrganization(disposition)
+		if err != nil || intake.Name == template.Name {
+			t.Fatalf("expected separate archive and transcription jobs for %s", disposition)
+		}
+		if _, containsTranscription := intake.Steps["transcript"]; containsTranscription {
+			t.Fatalf("stage one includes transcription for %s", disposition)
+		}
+	}
 	if err := template.Validate(); err != nil {
 		t.Fatal(err)
 	}

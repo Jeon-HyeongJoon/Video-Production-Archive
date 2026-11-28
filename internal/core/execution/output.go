@@ -2,6 +2,7 @@ package execution
 
 import (
 	"errors"
+	"net/url"
 	"reflect"
 	"strings"
 	"time"
@@ -27,6 +28,12 @@ type StepOutput struct {
 
 func (output StepOutput) VerificationReference(operation Operation) string {
 	return "verification://" + strings.ToLower(string(operation)) + "/" + output.ID + "/" + output.Checksum
+}
+
+// VerifiedCutMarkersReference binds the checked MP4 chapter starts and titles
+// to the QC assessment and to the exact rendition that was decoded.
+func VerifiedCutMarkersReference(assessmentID, renditionChecksum string) string {
+	return "verification://mp4-cut-markers/" + url.PathEscape(assessmentID) + "/" + renditionChecksum
 }
 
 type StepOutputRecord struct {
@@ -110,6 +117,9 @@ func NewStepOutputRecordWithInspections(
 				return StepOutputRecord{}, ErrInvalidStepOutputRecord
 			}
 			quality := *output.TranscriptQuality
+			quality.UndecodablePositionsMillis = append([]int64(nil), quality.UndecodablePositionsMillis...)
+			quality.UnresolvedPositionsMillis = append([]int64(nil), quality.UnresolvedPositionsMillis...)
+			quality.RepeatedPositionsMillis = append([]int64(nil), quality.RepeatedPositionsMillis...)
 			quality.Reasons = append([]transcription.QualityReason(nil), output.TranscriptQuality.Reasons...)
 			output.TranscriptQuality = &quality
 		} else if output.TranscriptQuality != nil {
@@ -136,6 +146,7 @@ func NewStepOutputRecordWithInspections(
 			observation, observationErr := intake.NewInputFileObservation(item.Observation)
 			inspection, inspectionErr := mediaanalysis.NewMediaInspection(item.Inspection)
 			if !safeRelative(item.Folder) || observationErr != nil || item.Original.Validate() != nil || inspectionErr != nil ||
+				(spec.Parameters.RequireSpeechAssessment && inspection.SpeechAssessment == nil) ||
 				pathFolder(observation.RelativePath) != item.Folder || seenPaths[observation.RelativePath] ||
 				item.Original.RegisteredFromObservationID != observation.ID || item.Original.Checksum != observation.Checksum ||
 				inspection.OriginalAssetID != item.Original.ID || inspection.OriginalChecksum != item.Original.Checksum ||

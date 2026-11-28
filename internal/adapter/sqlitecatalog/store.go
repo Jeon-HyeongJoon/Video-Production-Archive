@@ -524,7 +524,7 @@ func (store *Store) AppendSummary(ctx context.Context, value summary.Summary) er
 	var transcript transcription.Transcript
 	if err := json.Unmarshal(transcriptPayload, &transcript); err != nil || transcript.Validate() != nil ||
 		transcript.Artifact.Origin.OriginalAssetID != value.Artifact.Origin.OriginalAssetID ||
-		transcript.Content.Segments[len(transcript.Content.Segments)-1].EndMillis != value.TranscriptDurationMillis {
+		len(transcript.Content.Segments) == 0 || transcript.Content.Segments[len(transcript.Content.Segments)-1].EndMillis != value.TranscriptDurationMillis {
 		return ErrReferenceMismatch
 	}
 	payload, err := json.Marshal(value)

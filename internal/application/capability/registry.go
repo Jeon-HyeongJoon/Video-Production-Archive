@@ -38,6 +38,8 @@ type CommandBus interface {
 // be observed after the command has been accepted.
 type Reference struct {
 	ResultID               string
+	ResultIDs              []string
+	CommandID              string
 	JobID                  string
 	StepID                 string
 	TaskID                 string
@@ -61,6 +63,7 @@ type Input struct {
 }
 
 type Correlation struct {
+	ArchivistCorrelation
 	RunID             string
 	JobID             string
 	StepID            string

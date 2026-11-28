@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"videoarchive/internal/core/command"
 	"videoarchive/internal/core/execution"
 	"videoarchive/internal/core/job"
+	"videoarchive/internal/core/mediaanalysis"
 	"videoarchive/internal/core/organization"
 	"videoarchive/internal/core/vocabulary"
 	"videoarchive/internal/core/workflow"
@@ -97,6 +99,12 @@ func TestStartCreatesOneIdempotentTranscriptionJobPerStoredRecordingInReadyArchi
 	if err != nil {
 		t.Fatal(err)
 	}
+	replay, err := service.Start(context.Background(), request)
+	if err != nil || !slices.Equal(first.JobIDs, replay.JobIDs) {
+		t.Fatalf("request replay changed the transcription jobs: %+v, %v", replay, err)
+	}
+	request.IdempotencyKey = "archiveRun:stt:auto-after-manual"
+	request.Actor = command.Actor{Type: vocabulary.ActorSystem, ID: CoordinatorActorID}
 	second, err := service.Start(context.Background(), request)
 	if err != nil {
 		t.Fatal(err)
@@ -201,13 +209,27 @@ func TestStageOneProjectionExpandsMultiVideoFolderIntoAudibleStoredRecordings(t 
 				// audio evidence, not that obsolete folder boolean, owns eligibility.
 				TranscriptionEligible: false, SourceInputs: sources,
 			},
-			Outputs: targets,
+			Inputs: sources, Outputs: targets,
 		},
 		OutputRecord: &execution.StepOutputRecord{Outputs: outputs},
 	}}}
+	decision := organization.OrganizationDecision{ID: "DECISION-1", Disposition: vocabulary.OrganizationAsIs,
+		SourceRole: &organization.SourceRoleEvidence{Role: organization.RoleRecording, Strength: "EXPLICIT"},
+	}
+	for _, source := range sources {
+		input := organization.Input{OriginalAssetID: source.OriginalAssetID}
+		if source.HasAudio {
+			input.Inspection.AudioStreams = []mediaanalysis.AudioStream{{Index: 1}}
+		}
+		if source.OriginalAssetID == "ASSET-3" {
+			input.Inspection.AudioStreams = append(input.Inspection.AudioStreams, mediaanalysis.AudioStream{Index: 4})
+			input.Inspection.SpeechAssessment = &mediaanalysis.SpeechAssessment{Decision: mediaanalysis.SpeechTranscribe, StreamIndex: 4}
+		}
+		decision.Inputs = append(decision.Inputs, input)
+	}
 	recordings, err := storedRecordingsFromJob(
 		archiverun.State{ArchiveStorageID: "ARCHIVE-1"},
-		organization.CoordinatedFolder{Folder: "talk", Decision: organization.OrganizationDecision{Disposition: vocabulary.OrganizationAsIs}},
+		organization.CoordinatedFolder{Folder: "talk", Decision: decision},
 		state,
 	)
 	if err != nil {
@@ -216,7 +238,8 @@ func TestStageOneProjectionExpandsMultiVideoFolderIntoAudibleStoredRecordings(t 
 	if len(recordings) != 2 || recordings[0].OriginalAssetID != "ASSET-1" || recordings[1].OriginalAssetID != "ASSET-3" ||
 		recordings[0].ArchivePackageID != targets[0].ID || recordings[1].ArchivePackageID != targets[2].ID ||
 		recordings[0].SelectedProfileReference != sources[0].ProfileReference || recordings[1].SelectedProfileReference != sources[2].ProfileReference ||
-		len(recordings[0].SourceInputs) != 1 || len(recordings[1].SourceInputs) != 1 {
+		len(recordings[0].SourceInputs) != 1 || len(recordings[1].SourceInputs) != 1 ||
+		recordings[0].AudioStreamIndex != nil || recordings[1].AudioStreamIndex == nil || *recordings[1].AudioStreamIndex != 4 {
 		t.Fatalf("multi-video package projection did not preserve per-result identity: %+v", recordings)
 	}
 }

@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -78,7 +80,7 @@ func NewProduction(configuration workerconfig.Configuration, roots *workerconfig
 		configuration.Tools.FFprobe.Executable == "" {
 		return nil, ErrInvalidRegistry
 	}
-	var subprocessRunner execution.Runner = ffmpeg.OSRunner{}
+	var subprocessRunner execution.StreamRunner = ffmpeg.OSRunner{}
 	var probeRunner ffprobe.Runner = ffprobe.OSRunner{}
 	if configuration.ProcessLogs != nil {
 		logRunner, runnerErr := processlog.NewRunner(roots.ProcessLogRoot(), processlog.Policy{
@@ -131,7 +133,7 @@ func (operations *mediaOperations) inspectMedia(ctx context.Context, spec execut
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	folders, err := scanner.Discover()
+	folders, err := scanner.DiscoverWithProgressContext(ctx, nil)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -139,14 +141,33 @@ func (operations *mediaOperations) inspectMedia(ctx context.Context, spec execut
 	for _, folderID := range spec.Parameters.FolderIDs {
 		requested[folderID] = true
 	}
-	foundFolders := make(map[string]bool, len(requested))
-	inspected := make([]execution.InspectedMedia, 0)
+	selected := make([]mediafolder.Folder, 0, len(requested))
+	var total uint64
 	for _, folder := range folders {
-		if !requested[folder.RelativePath] {
-			continue
+		if requested[folder.RelativePath] {
+			selected = append(selected, folder)
+			total += uint64(len(folder.VideoPaths))
 		}
-		foundFolders[folder.RelativePath] = true
+	}
+	if len(selected) != len(requested) || total == 0 || total > math.MaxUint32 {
+		return nil, nil, nil, ErrProductionExecution
+	}
+	progress := execution.ProgressUpdate{Operation: spec.Operation, Status: execution.ProgressInspecting, InputCount: uint32(total)}
+	report := func(phase string) {
+		if ctx.Err() != nil {
+			return
+		}
+		progress.InspectionPhase = phase
+		_ = execution.ReportProgress(ctx, progress)
+	}
+	var inspected []execution.InspectedMedia
+	for _, folder := range selected {
 		for _, relativePath := range folder.VideoPaths {
+			progress.InputIndex++
+			report(execution.InspectionOriginalCheck)
+			if err := ctx.Err(); err != nil {
+				return nil, nil, nil, err
+			}
 			size, checksum, fileErr := sourceRoot.FileSHA256(relativePath)
 			if fileErr != nil || size <= 0 {
 				return nil, nil, nil, errors.Join(ErrProductionExecution, fileErr)
@@ -171,9 +192,10 @@ func (operations *mediaOperations) inspectMedia(ctx context.Context, spec execut
 			if fileErr != nil {
 				return nil, nil, nil, fileErr
 			}
-			inspection, fileErr := operations.inspector.Inspect(ctx, ffprobe.Request{
+			inspection, fileErr := operations.inspector.InspectForOrganization(ctx, ffprobe.Request{
 				InspectionID: inspectionID, OriginalAssetID: original.ID, OriginalChecksum: original.Checksum, ResolvedInputPath: resolved,
-			})
+				BeforeSpeechAssessment: func() { report(execution.InspectionSpeechAssessment) },
+			}, operations.configuration.Tools.FFmpeg.Executable)
 			if fileErr != nil {
 				return nil, nil, nil, fileErr
 			}
@@ -182,13 +204,30 @@ func (operations *mediaOperations) inspectMedia(ctx context.Context, spec execut
 			if fileErr != nil {
 				return nil, nil, nil, fileErr
 			}
+			if err := ctx.Err(); err != nil {
+				return nil, nil, nil, err
+			}
+			if inspection.SpeechAssessment == nil {
+				return nil, nil, nil, ErrProductionExecution
+			}
 			inspected = append(inspected, execution.InspectedMedia{
 				Folder: folder.RelativePath, Observation: observation, Original: original, Inspection: inspection,
 			})
+			switch inspection.SpeechAssessment.Decision {
+			case mediaanalysis.SpeechTranscribe:
+				progress.SpeechRequired++
+			case mediaanalysis.SpeechSkip:
+				progress.SpeechSkipped++
+			case mediaanalysis.SpeechReview:
+				progress.SpeechReview++
+			default:
+				return nil, nil, nil, ErrProductionExecution
+			}
+			report(execution.InspectionFileComplete)
 		}
 	}
-	if len(foundFolders) != len(requested) || len(inspected) == 0 {
-		return nil, nil, nil, ErrProductionExecution
+	if err := ctx.Err(); err != nil {
+		return nil, nil, nil, err
 	}
 	sort.Slice(inspected, func(i, j int) bool {
 		return inspected[i].Observation.RelativePath < inspected[j].Observation.RelativePath
@@ -233,13 +272,15 @@ func stableInspectionID(prefix string, values ...string) string {
 type mediaOperations struct {
 	configuration workerconfig.Configuration
 	inspector     *ffprobe.Inspector
-	runner        execution.Runner
+	runner        execution.StreamRunner
 	now           func() time.Time
 }
 
 type archiveStoredPackage struct {
 	metadata archivebundle.Metadata
 	path     string
+	state    archive.PackageState
+	digest   string
 }
 
 func (operations *mediaOperations) handler(operation execution.Operation, execute func(context.Context, execution.StepExecutionSpec, *workerconfig.StorageRoots) ([]execution.StepOutput, []string, error)) Handler {
@@ -286,6 +327,7 @@ func (publisher *storagePublisher) Publish(temporaryPath, publishedPath string) 
 }
 
 type storageOutputVerifier struct {
+	audioOutput bool
 	publication *storagePublisher
 	ctx         context.Context
 	inspector   *ffprobe.Inspector
@@ -299,8 +341,15 @@ func (verifier storageOutputVerifier) Verify(resolvedPath string) error {
 		return ErrProductionExecution
 	}
 	observed, err := verifier.inspector.InspectStorageOutput(verifier.ctx, verifier.root, verifier.relative)
-	if err != nil || !observed.Decodable || observed.SizeBytes <= 0 {
+	if err != nil || observed.SizeBytes <= 0 {
 		return errors.Join(ErrProductionExecution, err)
+	}
+	if verifier.audioOutput {
+		if observed.AudioCodec != audio.CodecPCM16LE || !slices.Contains(observed.Containers, audio.ContainerWAV) {
+			return ErrProductionExecution
+		}
+	} else if observed.VideoCodec == "" {
+		return ErrProductionExecution
 	}
 	if verifier.publication != nil {
 		verifier.publication.receipt.Size = observed.SizeBytes
@@ -385,6 +434,7 @@ func (operations *mediaOperations) renderSourceSequence(ctx context.Context, spe
 		return nil, nil, ErrProductionExecution
 	}
 	resolvedInputs := make(map[string]string, len(spec.Inputs))
+	audioStreams := make(map[string]int)
 	hasAudio := true
 	for _, input := range spec.Inputs {
 		resolved, err := roots.ExternalProcessPath(input.StorageID, input.RelativePath)
@@ -392,6 +442,9 @@ func (operations *mediaOperations) renderSourceSequence(ctx context.Context, spe
 			return nil, nil, err
 		}
 		resolvedInputs[input.OriginalAssetID] = resolved
+		if a := input.SpeechAssessment; a != nil && a.Decision == mediaanalysis.SpeechTranscribe {
+			audioStreams[input.OriginalAssetID] = a.StreamIndex
+		}
 		hasAudio = hasAudio && input.HasAudio
 	}
 	outputRoot := roots.MustRoot(videoTarget.StorageID)
@@ -410,7 +463,7 @@ func (operations *mediaOperations) renderSourceSequence(ctx context.Context, spe
 	}
 	result, err := renderer.Render(ctx, ffmpeg.SequenceRequest{
 		RenditionID: videoTarget.ID, MarkerArtifactID: markerTarget.ID, Timeline: *spec.Parameters.SourceTimeline,
-		ResolvedInputPaths: resolvedInputs, HasAudio: hasAudio,
+		ResolvedInputPaths: resolvedInputs, HasAudio: hasAudio, AudioStreamIndexes: audioStreams,
 		TemporaryOutputPath: publisher.temporaryResolved, PublishedOutputPath: publisher.publishedResolved,
 		ArtifactPath: videoTarget.RelativePath, TemporaryArtifactPath: temporaryVideo, OutputRoot: outputRoot,
 		TemporaryMarkerPath: temporaryOutputPath(ctx, markerTarget.RelativePath), PublishedMarkerPath: markerTarget.RelativePath, Profile: profile,
@@ -431,6 +484,7 @@ func (operations *mediaOperations) qcRendition(ctx context.Context, spec executi
 		return nil, nil, ErrProductionExecution
 	}
 	outputs := make([]execution.StepOutput, 0, len(spec.Outputs))
+	decodeReferences := make([]string, 0, len(spec.Inputs))
 	for index, input := range spec.Inputs {
 		target := spec.Outputs[index]
 		if (input.Kind != execution.OutputRendition && input.Kind != "") || target.Kind != execution.OutputQCAssessment {
@@ -445,9 +499,12 @@ func (operations *mediaOperations) qcRendition(ctx context.Context, spec executi
 			return nil, nil, err
 		}
 		inputRoot := roots.MustRoot(input.StorageID)
-		size, checksum, err := inputRoot.FileSHA256(input.RelativePath)
-		if err != nil || checksum != input.Checksum {
-			return nil, nil, ErrProductionExecution
+		observed, err := operations.inspector.InspectStorageOutput(ctx, inputRoot, input.RelativePath)
+		if err != nil {
+			return nil, nil, err
+		}
+		if observed.Checksum != input.Checksum {
+			return nil, nil, errSourceChecksumMismatch
 		}
 		origin := archive.Provenance{
 			OriginalAssetID: input.OriginalAssetID, InputArtifactIDs: []string{}, ProcessingKind: vocabulary.ProcessingRender,
@@ -466,15 +523,21 @@ func (operations *mediaOperations) qcRendition(ctx context.Context, spec executi
 			artifactID = input.OriginalAssetID
 		}
 		rendition, err := rendering.NewRendition(archive.Artifact{
-			ID: artifactID, Path: input.RelativePath, Size: size, Checksum: checksum, Origin: origin,
+			ID: artifactID, Path: input.RelativePath, Size: observed.SizeBytes, Checksum: input.Checksum, Origin: origin,
 		}, profile)
 		if err != nil {
 			return nil, nil, err
 		}
-		observed, err := operations.inspector.InspectStorageOutput(ctx, inputRoot, input.RelativePath)
+		inputPath, err := inputRoot.ExternalProcessPath(input.RelativePath)
 		if err != nil {
 			return nil, nil, err
 		}
+		status, decodeErr := ffmpeg.DecodeOutput(ctx, operations.runner, operations.configuration.Tools.FFmpeg.Executable, inputPath)
+		if decodeErr != nil && status != qc.DecodeInvalidData {
+			return nil, nil, decodeErr
+		}
+		observed.DecodeStatus = status
+		observed.Decodable = status == qc.DecodeCompleted
 		var assessment qc.QCAssessment
 		if spec.Parameters.SourceTimeline != nil {
 			hasAudio, durations, mediaErr := timelineMedia(*spec.Parameters.SourceTimeline, spec.Parameters.SourceInputs)
@@ -494,7 +557,7 @@ func (operations *mediaOperations) qcRendition(ctx context.Context, spec executi
 		}
 		if assessment.Outcome != qc.Passed {
 			if failure := assessment.Failure(); failure != nil {
-				return nil, nil, failure
+				return nil, nil, errors.Join(failure, decodeErr)
 			}
 			return nil, nil, ErrProductionExecution
 		}
@@ -503,13 +566,17 @@ func (operations *mediaOperations) qcRendition(ctx context.Context, spec executi
 			return nil, nil, err
 		}
 		outputRoot := roots.MustRoot(target.StorageID)
-		checksum, err = publishPayload(ctx, outputRoot, target.RelativePath, payload)
+		checksum, err := publishPayload(ctx, outputRoot, target.RelativePath, payload)
 		if err != nil {
 			return nil, nil, err
 		}
 		outputs = append(outputs, stepOutput(target, checksum))
+		decodeReferences = append(decodeReferences, "verification://full-av-decode/"+url.PathEscape(target.ID)+"/"+input.Checksum)
+		if spec.Parameters.SourceTimeline != nil {
+			decodeReferences = append(decodeReferences, execution.VerifiedCutMarkersReference(target.ID, input.Checksum))
+		}
 	}
-	return outputs, verificationReferences(spec.Operation, outputs), nil
+	return outputs, append(verificationReferences(spec.Operation, outputs), decodeReferences...), nil
 }
 
 func timelineMedia(timeline organization.SourceTimeline, sources []execution.InputReference) (bool, map[string]int64, error) {
@@ -574,6 +641,66 @@ func (operations *mediaOperations) sourceInspection(ctx context.Context, origina
 	return mediaanalysis.MediaInspection{}, ErrProductionExecution
 }
 
+func speechOrigin(input execution.InputReference, params execution.StepExecutionParameters) archive.Provenance {
+	origin := archive.Provenance{OriginalAssetID: input.OriginalAssetID, InputArtifactIDs: []string{}}
+	if input.ParentArtifactID != "" {
+		origin.InputArtifactIDs = []string{input.ParentArtifactID}
+	}
+	if params.SourceTimeline != nil {
+		origin.InputTimelineID = params.SourceTimeline.ID
+		origin.RootOriginalAssetIDs = sortedOriginalIDs(params.SourceInputs)
+	}
+	return origin
+}
+
+// Convert each selected original's speech intervals into the clock of the published video.
+func speechRanges(params execution.StepExecutionParameters) ([]mediaanalysis.SpeechRange, error) {
+	if params.SourceTimeline == nil {
+		if len(params.SourceInputs) != 1 || params.SourceInputs[0].SpeechAssessment == nil {
+			return nil, nil
+		}
+		a := params.SourceInputs[0].SpeechAssessment
+		if a.Decision != mediaanalysis.SpeechTranscribe {
+			return nil, ErrProductionExecution
+		}
+		return a.SpeechRanges, nil
+	}
+	clips := params.SourceTimeline.Clips
+	if len(clips) != len(params.SourceInputs) {
+		return nil, ErrProductionExecution
+	}
+	var offset int64
+	var ranges []mediaanalysis.SpeechRange
+	for i, clip := range clips {
+		source := params.SourceInputs[i]
+		if source.OriginalAssetID != clip.OriginalAssetID {
+			return nil, ErrProductionExecution
+		}
+		if a := source.SpeechAssessment; a != nil && a.Decision == mediaanalysis.SpeechTranscribe {
+			selected := a.SpeechRanges
+			if len(selected) == 0 {
+				selected = []mediaanalysis.SpeechRange{{StartMillis: clip.InMillis, EndMillis: clip.OutMillis}}
+			}
+			for _, r := range selected {
+				start := max(r.StartMillis, clip.InMillis) - clip.InMillis + offset
+				end := min(r.EndMillis, clip.OutMillis) - clip.InMillis + offset
+				if end > start {
+					if n := len(ranges); n > 0 && ranges[n-1].EndMillis == start {
+						ranges[n-1].EndMillis = end
+					} else {
+						ranges = append(ranges, mediaanalysis.SpeechRange{StartMillis: start, EndMillis: end})
+					}
+				}
+			}
+		}
+		offset += clip.OutMillis - clip.InMillis
+	}
+	if len(ranges) == 0 {
+		return nil, ErrProductionExecution
+	}
+	return ranges, nil
+}
+
 func (operations *mediaOperations) extractSpeechAudio(ctx context.Context, spec execution.StepExecutionSpec, roots *workerconfig.StorageRoots) ([]execution.StepOutput, []string, error) {
 	if len(spec.Inputs) != len(spec.Outputs) || len(spec.Inputs) == 0 {
 		return nil, nil, ErrProductionExecution
@@ -609,7 +736,7 @@ func (operations *mediaOperations) extractSpeechAudio(ctx context.Context, spec 
 			outputs = append(outputs, stepOutput(target, checksum))
 			continue
 		}
-		verifier := storageOutputVerifier{publication: publisher, ctx: ctx, inspector: operations.inspector, root: outputRoot, relative: temporaryRelative, resolved: publisher.temporaryResolved}
+		verifier := storageOutputVerifier{audioOutput: true, publication: publisher, ctx: ctx, inspector: operations.inspector, root: outputRoot, relative: temporaryRelative, resolved: publisher.temporaryResolved}
 		extractor, err := ffmpeg.NewAudioExtractor(
 			operations.configuration.Tools.FFmpeg.Executable, operations.configuration.Tools.FFmpeg.Version,
 			operations.configuration.ID, ffmpeg.WithProgress(operations.runner, spec.Operation, index+1, len(spec.Outputs), input.DurationMillis), verifier, publisher,
@@ -617,8 +744,10 @@ func (operations *mediaOperations) extractSpeechAudio(ctx context.Context, spec 
 		if err != nil {
 			return nil, nil, err
 		}
+		origin := speechOrigin(input, spec.Parameters)
 		result, err := extractor.Extract(ctx, ffmpeg.AudioRequest{
-			AudioArtifactID: target.ID, OriginalAssetID: input.OriginalAssetID, ResolvedInputPath: inputPath,
+			AudioArtifactID: target.ID, OriginalAssetID: origin.OriginalAssetID, RootOriginalAssetIDs: origin.RootOriginalAssetIDs,
+			InputTimelineID: origin.InputTimelineID, InputArtifactID: input.ArtifactID, AudioStreamIndex: input.AudioStreamIndex, ResolvedInputPath: inputPath,
 			TemporaryOutputPath: publisher.temporaryResolved, PublishedOutputPath: publisher.publishedResolved,
 			ArtifactPath: target.RelativePath, TemporaryArtifactPath: temporaryRelative, OutputRoot: outputRoot, Profile: profile,
 		})
@@ -657,13 +786,12 @@ func (operations *mediaOperations) transcribeAudio(ctx context.Context, spec exe
 		if err != nil {
 			return nil, nil, ErrProductionExecution
 		}
+		origin := speechOrigin(input, spec.Parameters)
+		origin.ProcessingKind, origin.ProcessorVersion = vocabulary.ProcessingAudioExtract, operations.configuration.Tools.FFmpeg.Version
+		origin.ProfileVersion, origin.CreatedBy, origin.CreatedAt = audioProfile.Reference(), operations.configuration.ID, operations.now()
 		audioArtifact, err := audio.NewAudioArtifact(archive.Artifact{
 			ID: input.ArtifactID, Path: input.RelativePath, Size: info.Size(), Checksum: input.Checksum,
-			Origin: archive.Provenance{
-				OriginalAssetID: input.OriginalAssetID, InputArtifactIDs: []string{}, ProcessingKind: vocabulary.ProcessingAudioExtract,
-				ProcessorVersion: operations.configuration.Tools.FFmpeg.Version, ProfileVersion: audioProfile.Reference(),
-				CreatedBy: operations.configuration.ID, CreatedAt: operations.now(),
-			},
+			Origin: origin,
 		}, audioProfile)
 		if err != nil {
 			return nil, nil, err
@@ -682,8 +810,13 @@ func (operations *mediaOperations) transcribeAudio(ctx context.Context, spec exe
 		if err != nil {
 			return nil, nil, err
 		}
+		scope, err := speechRanges(spec.Parameters)
+		if err != nil {
+			return nil, nil, err
+		}
 		result, err := transcriber.Transcribe(ctx, whispercpp.Request{
-			InputIndex: uint32(index + 1), InputCount: uint32(len(spec.Outputs)),
+			SpeechRanges: scope,
+			InputIndex:   uint32(index + 1), InputCount: uint32(len(spec.Outputs)),
 			TranscriptID: target.ID, AudioArtifact: audioArtifact, InputRoot: inputRoot,
 			ResolvedAudioPath: audioPath, ResolvedModelPath: modelPath,
 			ModelRoot: roots.MustRoot(tool.ModelStorageID), ModelRelativePath: tool.ModelRelativePath,
@@ -723,11 +856,14 @@ func (operations *mediaOperations) writeSubtitle(ctx context.Context, spec execu
 		if err != nil {
 			return nil, nil, err
 		}
-		transcript, err := operations.decodeStoredTranscript(input, payload)
+		transcript, err := operations.decodeStoredTranscript(input, spec.Parameters, payload)
 		if err != nil {
 			return nil, nil, ErrProductionExecution
 		}
 		outputRoot := roots.MustRoot(target.StorageID)
+		if len(transcript.Content.Segments) == 0 {
+			return nil, nil, subtitle.ErrNoTimedCues
+		}
 		publisher, err := subtitlefile.NewPublisher(outputRoot, "archive-subtitle-v1", operations.configuration.ID)
 		if err != nil {
 			return nil, nil, err
@@ -762,7 +898,7 @@ func (operations *mediaOperations) writeTranscriptText(ctx context.Context, spec
 		if err != nil {
 			return nil, nil, err
 		}
-		transcript, err := operations.decodeStoredTranscript(input, payload)
+		transcript, err := operations.decodeStoredTranscript(input, spec.Parameters, payload)
 		if err != nil {
 			return nil, nil, ErrProductionExecution
 		}
@@ -781,11 +917,14 @@ func (operations *mediaOperations) writeTranscriptText(ctx context.Context, spec
 	return outputs, verificationReferences(spec.Operation, outputs), nil
 }
 
-func (operations *mediaOperations) decodeStoredTranscript(input execution.InputReference, payload []byte) (transcription.Transcript, error) {
+func (operations *mediaOperations) decodeStoredTranscript(input execution.InputReference, params execution.StepExecutionParameters, payload []byte) (transcription.Transcript, error) {
 	var document struct {
-		SchemaVersion    uint32                `json:"schema_version"`
-		ProfileReference string                `json:"profile_reference"`
-		Content          transcription.Content `json:"content"`
+		AudioArtifactID      string                `json:"audio_artifact_id"`
+		RootOriginalAssetIDs []string              `json:"root_original_asset_ids"`
+		InputTimelineID      string                `json:"input_timeline_id"`
+		SchemaVersion        uint32                `json:"schema_version"`
+		ProfileReference     string                `json:"profile_reference"`
+		Content              transcription.Content `json:"content"`
 	}
 	if json.Unmarshal(payload, &document) != nil || document.SchemaVersion != 1 {
 		return transcription.Transcript{}, ErrProductionExecution
@@ -794,14 +933,24 @@ func (operations *mediaOperations) decodeStoredTranscript(input execution.InputR
 	if !ok {
 		return transcription.Transcript{}, ErrProductionExecution
 	}
+	origin := speechOrigin(input, params)
+	if origin.InputTimelineID != document.InputTimelineID || !slices.Equal(origin.RootOriginalAssetIDs, document.RootOriginalAssetIDs) ||
+		(input.ParentArtifactID != "" && document.AudioArtifactID != input.ParentArtifactID) {
+		return transcription.Transcript{}, ErrProductionExecution
+	}
+	if document.AudioArtifactID == "" {
+		if params.SourceTimeline != nil {
+			return transcription.Transcript{}, ErrProductionExecution
+		}
+		document.AudioArtifactID = "AUDIO-" + input.OriginalAssetID // legacy transcript sidecar
+	}
+	origin.InputArtifactIDs = []string{document.AudioArtifactID}
+	origin.ProcessingKind, origin.ProcessorVersion = vocabulary.ProcessingSTT, "stored-transcript-v1"
+	origin.ProfileVersion, origin.CreatedBy, origin.CreatedAt = document.ProfileReference, operations.configuration.ID, operations.now()
 	transcript := transcription.Transcript{
 		Artifact: archive.Artifact{
 			ID: input.ArtifactID, Path: input.RelativePath, Size: int64(len(payload)), Checksum: input.Checksum,
-			Origin: archive.Provenance{
-				OriginalAssetID: input.OriginalAssetID, InputArtifactIDs: []string{"AUDIO-" + input.OriginalAssetID},
-				ProcessingKind: vocabulary.ProcessingSTT, ProcessorVersion: "stored-transcript-v1",
-				ProfileVersion: document.ProfileReference, CreatedBy: operations.configuration.ID, CreatedAt: operations.now(),
-			},
+			Origin: origin,
 		},
 		ProfileID: profileID, ProfileVersion: profileVersion, Content: document.Content,
 	}
@@ -874,7 +1023,11 @@ func archiveRevisionChecksum(root *archive.StorageRoot, published archivebundle.
 		return "", archivebundle.ErrPackageState
 	}
 	sum := sha256.Sum256(payload)
-	return hex.EncodeToString(sum[:]), nil
+	hash := hex.EncodeToString(sum[:])
+	if published.LayoutVersion == archive.PackageLayoutEventFolder && hash != published.ManifestDigest {
+		return "", archivebundle.ErrPackageState
+	}
+	return hash, nil
 }
 
 // reconcileArchivePublication is the idempotent Worker boundary used by a
@@ -911,14 +1064,18 @@ func (operations *mediaOperations) reconcileArchivePublication(ctx context.Conte
 		if err != nil {
 			return nil, nil, err
 		}
-		current, err := publisher.ReviseStored(archivebundle.RevisionRequest{
+		revision := archivebundle.RevisionRequest{
 			PackageID:      spec.Parameters.ArchivePackageID,
 			BaseRevision:   spec.Parameters.ArchivePackageRevision,
 			Transcript:     archivebundle.FileSource{Root: archivebundle.RootArchive, Path: transcriptInput.RelativePath, Checksum: transcriptInput.Checksum},
 			TranscriptText: archivebundle.FileSource{Root: archivebundle.RootArchive, Path: textInput.RelativePath, Checksum: textInput.Checksum},
 			Subtitle:       archivebundle.FileSource{Root: archivebundle.RootArchive, Path: subtitleInput.RelativePath, Checksum: subtitleInput.Checksum},
 			CreatedAt:      operations.now(),
-		})
+		}
+		if spec.Parameters.OccasionID != "" {
+			revision.ExpectedMetadataPath = spec.Parameters.ArchivePackageMetadataPath
+		}
+		current, err := publisher.ReviseStored(revision)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -949,7 +1106,7 @@ func (operations *mediaOperations) reconcileArchivePublication(ctx context.Conte
 	return operations.writeArchiveCatalog(ctx, catalogSpec, roots)
 }
 
-func (operations *mediaOperations) organizeMedia(_ context.Context, spec execution.StepExecutionSpec, roots *workerconfig.StorageRoots) ([]execution.StepOutput, []string, error) {
+func (operations *mediaOperations) organizeMedia(ctx context.Context, spec execution.StepExecutionSpec, roots *workerconfig.StorageRoots) ([]execution.StepOutput, []string, error) {
 	if len(spec.Outputs) == 0 || len(spec.Parameters.SourceInputs) == 0 {
 		return nil, nil, ErrProductionExecution
 	}
@@ -994,7 +1151,14 @@ func (operations *mediaOperations) organizeMedia(_ context.Context, spec executi
 			Video: archivebundle.FileSource{Root: videoRoot, Path: video.RelativePath, Checksum: video.Checksum},
 		}
 		for _, source := range sourceInputs {
+			// Keep retries of older specifications byte-identical. Only a
+			// measured source adds the inspection reference to its document.
+			var speechInspectionID string
+			if source.SpeechAssessment != nil {
+				speechInspectionID = source.InspectionID
+			}
 			request.Sources = append(request.Sources, archivebundle.SourceReference{
+				SpeechAssessment: source.SpeechAssessment, InspectionID: speechInspectionID,
 				OriginalAssetID: source.OriginalAssetID, OriginalName: source.OriginalName,
 				RelativePath: source.RelativePath, Checksum: source.Checksum, DurationMillis: source.DurationMillis,
 				SourceCreatedAt: source.SourceCreatedAt, SizeBytes: source.SourceSizeBytes,
@@ -1008,11 +1172,28 @@ func (operations *mediaOperations) organizeMedia(_ context.Context, spec executi
 				AudioChannels: source.AudioChannels, AudioChannelLayout: source.AudioChannelLayout,
 			})
 		}
-		bundle, err := publisher.PublishInitialCompact(request)
+		var bundle archivebundle.Package
+		if spec.Parameters.OccasionID != "" {
+			observed, inspectErr := operations.inspector.InspectStorageOutput(ctx, roots.MustRoot(video.StorageID), video.RelativePath)
+			if inspectErr != nil || observed.Checksum != video.Checksum {
+				return nil, nil, errors.Join(ErrProductionExecution, inspectErr)
+			}
+			request.LayoutVersion = archive.PackageLayoutEventFolder
+			bundle, err = publisher.PublishInitialEvent(archivebundle.EventInitialRequest{
+				InitialRequest: request, OccasionID: spec.Parameters.OccasionID, MetadataPath: target.RelativePath,
+				RunID: spec.Parameters.ArchiveRunID, InputRevision: spec.Parameters.InputRevision, Timeline: spec.Parameters.SourceTimeline,
+				Inspection: archivebundle.EventOutputInspection{
+					ID: stableInspectionID("OUTPUT", target.ID, video.Checksum), Size: observed.SizeBytes, Duration: observed.DurationMillis,
+					Container: strings.Join(observed.Containers, ","), Codec: observed.VideoCodec, Width: observed.Width, Height: observed.Height, BitRate: observed.VideoBitRateBPS,
+				},
+			})
+		} else {
+			bundle, err = publisher.PublishInitialAt(request, target.RelativePath)
+		}
 		if err != nil || bundle.MetadataPath != target.RelativePath {
 			return nil, nil, errors.Join(ErrProductionExecution, err)
 		}
-		_, checksum, err := archiveRoot.FileSHA256(bundle.MetadataPath)
+		checksum, err := archiveRevisionChecksum(archiveRoot, bundle)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1034,16 +1215,33 @@ func (operations *mediaOperations) writeArchiveCatalog(ctx context.Context, spec
 		if err != nil {
 			return nil, nil, err
 		}
-		var metadata archivebundle.Metadata
+		var document struct {
+			archivebundle.Metadata
+			State archive.PackageState `json:"state"`
+		}
 		actual := sha256.Sum256(payload)
-		if input.StorageID != spec.Outputs[0].StorageID || hex.EncodeToString(actual[:]) != input.Checksum || json.Unmarshal(payload, &metadata) != nil || metadata.WorkspaceDriveID != spec.Parameters.WorkspaceDriveID || metadata.PackageID != input.ArtifactID {
+		if input.StorageID != spec.Outputs[0].StorageID || hex.EncodeToString(actual[:]) != input.Checksum || json.Unmarshal(payload, &document) != nil || document.WorkspaceDriveID != spec.Parameters.WorkspaceDriveID || document.PackageID != input.ArtifactID {
 			return nil, nil, ErrProductionExecution
 		}
-		packages = append(packages, archiveStoredPackage{metadata: metadata, path: input.RelativePath})
+		packages = append(packages, archiveStoredPackage{metadata: document.Metadata, path: input.RelativePath, state: document.State, digest: input.Checksum})
 	}
 	packageRows := make([]archivecatalog.PackageRow, 0, len(packages))
 	allPackageRows := len(packages) > 0
 	for _, stored := range packages {
+		if stored.metadata.LayoutVersion == archive.PackageLayoutEventFolder {
+			// The root CSV writer compares this exact input against the event
+			// manifest and the public channel files inside its publication lock.
+			video, ok := archive.OccasionVideoPath(stored.path)
+			if !ok || video != stored.metadata.VideoPath {
+				return nil, nil, archivebundle.ErrLayoutPathMismatch
+			}
+			row, err := archivecatalog.PackageRowFrom(stored.metadata, archivebundle.Package{MetadataPath: stored.path, State: stored.state, Revision: stored.metadata.Revision, ManifestDigest: stored.digest})
+			if err != nil {
+				return nil, nil, err
+			}
+			packageRows = append(packageRows, row)
+			continue
+		}
 		if stored.metadata.LayoutVersion != archive.PackageLayoutCompactResultFolder &&
 			stored.metadata.LayoutVersion != archive.PackageLayoutFlatResultFolder {
 			allPackageRows = false
@@ -1179,7 +1377,7 @@ func (operations *mediaOperations) verifyArchiveCatalog(ctx context.Context, spe
 }
 
 func (operations *mediaOperations) rebuildArchiveCatalog(_ context.Context, spec execution.StepExecutionSpec, roots *workerconfig.StorageRoots) ([]execution.StepOutput, []string, error) {
-	if len(spec.Inputs) != 0 || len(spec.Outputs) != 1 || spec.Outputs[0].Kind != execution.OutputArchiveCatalog ||
+	if len(spec.Outputs) != 1 || spec.Outputs[0].Kind != execution.OutputArchiveCatalog ||
 		spec.Outputs[0].StorageID != spec.Parameters.ArchiveStorageID || spec.Outputs[0].RelativePath != "archive-catalog.csv" {
 		return nil, nil, ErrProductionExecution
 	}
@@ -1187,12 +1385,37 @@ func (operations *mediaOperations) rebuildArchiveCatalog(_ context.Context, spec
 	if err != nil {
 		return nil, nil, err
 	}
-	repair, err := reconciler.RebuildWithEvidence()
+	var repair archivecatalog.RebuildEvidence
+	var reviewRef string
+	if len(spec.Inputs) == 1 {
+		input := spec.Inputs[0]
+		reportRoot := roots.MustRoot(input.StorageID)
+		if reportRoot.Overlaps(roots.MustRoot(spec.Parameters.ArchiveStorageID)) {
+			return nil, nil, archivecatalog.ErrCatalogReviewStale
+		}
+		payload, readErr := reportRoot.ReadFile(input.RelativePath)
+		if readErr != nil {
+			return nil, nil, readErr
+		}
+		digest := sha256.Sum256(payload)
+		var review archivecatalog.Verification
+		if hex.EncodeToString(digest[:]) != input.Checksum || json.Unmarshal(payload, &review) != nil ||
+			review.ArchiveStorageID != spec.Parameters.ArchiveStorageID || review.VolumeID != roots.VolumeID(spec.Parameters.ArchiveStorageID) {
+			return nil, nil, archivecatalog.ErrCatalogReviewStale
+		}
+		repair, err = reconciler.RebuildAfterVerification(review)
+		reviewRef = "archive-catalog://review/" + url.PathEscape(input.ArtifactID) + "/sha256=" + input.Checksum
+	} else {
+		repair, err = reconciler.RebuildWithEvidence()
+	}
 	if err != nil {
 		return nil, nil, err
 	}
 	output := stepOutput(spec.Outputs[0], repair.Catalog.Checksum)
 	refs := []string{fmt.Sprintf("archive-catalog://rebuild/rows=%d", repair.Catalog.RowCount), fmt.Sprintf("archive-catalog://rebuild/before=%s/after=%s/current=%t", repair.Before.CatalogSHA256, repair.After.CatalogSHA256, repair.After.Current())}
+	if reviewRef != "" {
+		refs = append(refs, reviewRef)
+	}
 	for _, entry := range repair.Before.Entries {
 		if entry.State != archivecatalog.ConsistencyCurrent {
 			refs = append(refs, fmt.Sprintf("archive-catalog://repair/%s/%s/revision=%d-%d/manifest=%s-%s/fields=%s", url.PathEscape(entry.PackageID), entry.State, entry.CatalogRevision, entry.PackageRevision, entry.CatalogDigest, entry.PackageDigest, strings.Join(entry.Differences, ",")))
@@ -1236,6 +1459,9 @@ func publishPayload(ctx context.Context, root *archive.StorageRoot, publishedPat
 	verified, err := root.ReadFile(temporaryPath)
 	if err != nil || !bytes.Equal(verified, payload) {
 		return "", errors.Join(ErrProductionExecution, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
 	if err := root.Rename(temporaryPath, publishedPath); err != nil {
 		return "", err

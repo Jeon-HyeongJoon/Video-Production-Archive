@@ -4,20 +4,19 @@
 // and, folded, the fixed folder scope.
 
 import { html, useComputed } from "../lib.js";
-import { label, formatCount, itemProgressText, shortTime, dayTime } from "../core.js";
+import { label, formatCount, videoCount, itemProgressText, shortTime, dayTime } from "../core.js";
 import {
   ui, store, workOf, workDetail, workDrive, workPhase, workTitle, workScopeText, workText, workKind, driveProblems, folderKey, folderState,
-  folderProgress, jobLane, jobMedia, jobOf,
+  folderProgress, jobLane, jobMedia, jobOf, inspectionPending,
 } from "../store.js";
 import { DiagnoseFailure } from "../agent.js";
 import { route } from "../router.js";
 import { StatusIcon, Glyph, GLYPH, Chevron, Swap, Meter, Fold, Presence, Crumbs, Fact, Empty, Skeleton, useLinger } from "../ui.js";
 import { DriveOverview, Problems, RedoFolder, TranscriptQuality, StatusLine, titleShared, useOpenProblem } from "./drive.js";
-import { MediaTable } from "./job.js";
+import { MediaTable, laneText } from "./job.js";
 
 const ROLE = { INSPECTION: "원본 확인", FOLDER: "폴더 처리", TRANSCRIPTION: "자막·텍스트" };
-const LANE_TEXT = { fault: "실패", decide: "직접 확인 필요", work: "처리 중", resource: "작업 PC 여유 대기", queue: "시작 대기", done: "완료" };
-const LANE_KIND = { fault: "fault", decide: "decide", work: "work", resource: "work", queue: "idle", done: "done" };
+const LANE_KIND = { fault: "fault", decide: "decide", work: "work", resource: "idle", paused: "idle", queue: "idle", done: "done" };
 
 const archiveBadge = (state) => html`<b class="archive-badge" data-state=${state}>${state === "COMMITTED" ? "보존 완료" : "저장 완료"}</b>`;
 
@@ -26,10 +25,10 @@ function RunFacts({ summary }) {
   return html`<div class="facts run-facts">
     <${Fact} label="가져올 드라이브 → 저장 위치" value=${`${source} → ${summary.archive_storage_id || "—"}`} />
     <${Fact} label="폴더" value=${formatCount(summary.folder_count)} />
-    <${Fact} label="영상" value=${formatCount(summary.video_count)} />
+    <${Fact} label="영상" value=${videoCount(summary)} />
     ${summary.state === "CANCELLED" && html`<${Fact} label="보관 결과" value=${`${formatCount(summary.result_count)}개`} />`}
     ${summary.effective_jobs > 0 && html`<${Fact} label="하위 작업 완료" value=${`${summary.completed_jobs || 0}/${summary.effective_jobs}개`} />`}
-    ${summary.items && html`<${Fact} label="현재 단계" value=${itemProgressText(summary.items)} />`}
+    ${(summary.items || inspectionPending(summary)) && html`<${Fact} label="현재 단계" value=${itemProgressText(summary.items) || "원본 확인 · 진행 보고 대기"} />`}
   </div>`;
 }
 
@@ -37,14 +36,15 @@ function RunFacts({ summary }) {
 // its drive's current run: the stored state and progress only.
 function WorkOverview({ summary, trace }) {
   const phase = workPhase(summary);
+  const showProgress = !summary.replacement_work_id && (phase !== "active" || summary.progress > 0 || summary.items);
   return html`<section class="overview" id="run-summary" aria-label="개요" title=${trace}>
     <div class="overview-head">
       <span class="state" data-fact="state" data-phase=${phase}><${StatusIcon} kind=${workKind(summary)} /><${Swap} text=${workText(summary)} /></span>
       ${summary.replacement_work_id
         ? html`<span class="progress-fact"><span class="muted">후속 작업</span><b class="num">연결됨</b></span>`
-        : html`<span class="progress-fact"><span class="muted">진행</span><b class="num">${Math.round((summary.progress || 0) * 100)}%</b></span>`}
+        : showProgress && html`<span class="progress-fact"><span class="muted">진행</span><b class="num">${Math.round((summary.progress || 0) * 100)}%</b></span>`}
     </div>
-    ${summary.replacement_work_id ? null : html`<div class="overview-meter"><${Meter} value=${summary.progress || 0} done=${summary.state === "COMPLETED"} label="진행" /></div>`}
+    ${showProgress && html`<div class="overview-meter"><${Meter} value=${summary.progress || 0} done=${summary.state === "COMPLETED"} label="진행" /></div>`}
     <${RunFacts} summary=${summary} />
   </section>`;
 }
@@ -87,7 +87,7 @@ function RunningJobs({ drive: current }) {
   const counts = { queued: 0, done: 0 };
   for (const folder of current.folders) {
     const state = folderState(folder);
-    if (state.word === "시작 대기") counts.queued += 1;
+    if (state.waiting || state.word === "시작 대기") counts.queued += 1;
     else if (state.signal === "done") counts.done += 1;
   }
   return html`<section class="section" id="run-running" aria-label="진행 중 작업">
@@ -113,7 +113,7 @@ function FolderJobRow({ driveID, name }) {
   const href = folder.job_id ? `#/jobs/${encodeURIComponent(folder.job_id)}` : `#/drives/${encodeURIComponent(driveID)}?folder=${encodeURIComponent(name)}`;
   const items = jobOf(folder.transcription_job_id || folder.job_id)?.items;
   return html`<a class="job-row" href=${href} data-shared="row" data-folder-id=${name} data-job-id=${folder.job_id || null}>
-    <span class="job-name"><b>${name}</b>${items && html`<small class="item-progress">${itemProgressText(items)}</small>`}<small>${stage} · 영상 ${formatCount(folder.video_count)} · ${label("disposition", folder.disposition)}</small></span>
+    <span class="job-name"><b>${name}</b>${items && html`<small class="item-progress">${itemProgressText(items)}</small>`}<small>${stage} · 영상 ${videoCount(folder)} · ${label("disposition", folder.disposition)}</small></span>
     <span class="state"><${StatusIcon} kind="work" /><${Swap} text=${word} /></span>
     <span class="job-progress"><${Meter} value=${folderProgress(folder)} label="진행" /></span>
     <span class="job-time">${folder.last_event_at ? dayTime(folder.last_event_at) : ""}</span>
@@ -122,12 +122,13 @@ function FolderJobRow({ driveID, name }) {
 
 // ChildWork is one child Job. Its video facts are asked for only when the row
 // opens, and kept for the rest of the visit.
-function ChildWork({ child }) {
+function ChildWork({ child, runID }) {
   const job = child.job;
   const open = useComputed(() => ui.expanded.value.has(`media:${job.job_id}`)).value;
   const shown = useLinger(open);
   const lane = jobLane(job) || "done";
   const pct = Math.round((job.progress || 0) * 100);
+  const parent = child.role === "INSPECTION" ? `?run=${encodeURIComponent(runID)}` : "";
   const toggle = () => {
     const next = new Set(ui.expanded.peek());
     if (!next.delete(`media:${job.job_id}`)) next.add(`media:${job.job_id}`);
@@ -138,12 +139,12 @@ function ChildWork({ child }) {
       <button type="button" class="child-row" aria-expanded=${open ? "true" : "false"} title=${`${job.job_id}\n작업 PC ${job.worker_id || "배정 없음"}`} onClick=${toggle}>
         <b>${child.folder || ROLE[child.role] || child.role}${job.items && html`<small class="item-progress">${itemProgressText(job.items)}</small>`}</b>
         <span class="muted">${ROLE[child.role] || child.role} · 영상 정보</span>
-        <span class="state"><${StatusIcon} kind=${LANE_KIND[lane]} />${LANE_TEXT[lane] || label("step", job.step_state)}</span>
+        <span class="state"><${StatusIcon} kind=${LANE_KIND[lane]} />${laneText(job)}</span>
         <span class="cell-meter"><${Meter} value=${job.progress || 0} done=${lane === "done"} label="진행" /><span class="num">${pct}%</span></span>
         <span class="job-time child-recent">${dayTime(job.last_event_at)}</span>
         <${Chevron} />
       </button>
-      <a class="icon-btn child-link" href=${`#/jobs/${encodeURIComponent(job.job_id)}`} data-shared="child" aria-label=${`${child.folder || job.job_id} 작업 상세`} title="작업 상세"><${Glyph} d=${GLYPH.next} /></a>
+      <a class="icon-btn child-link" href=${`#/jobs/${encodeURIComponent(job.job_id)}${parent}`} data-shared="child" aria-label=${`${child.folder || job.job_id} 작업 상세`} title="작업 상세"><${Glyph} d=${GLYPH.next} /></a>
     </div>
     <${Fold} open=${open}>${shown ? html`<${ChildMedia} jobID=${job.job_id} />` : null}<//>
   </div>`;
@@ -175,20 +176,20 @@ function Results({ items, selected }) {
 
 // The fixed scope starts folded: it is the record of what was asked for, not
 // something to act on.
-function Scope({ names, current }) {
+function Scope({ names, count, current, error }) {
   const open = ui.scopeOpen.value;
   return html`<section class="lane" id="run-scope" data-open=${open ? "true" : "false"} aria-label="고정 폴더 범위">
     <div class="lane-head"><button type="button" class="lane-toggle" aria-expanded=${open ? "true" : "false"} onClick=${() => { ui.scopeOpen.value = !open; }}>
-      <${Chevron} />고정 폴더 범위${" "}<span class="num">${formatCount(names.length)}</span></button></div>
+      <${Chevron} />고정 폴더 범위${" "}<span class="num">${formatCount(names?.length ?? count)}</span></button></div>
     <${Fold} open=${open}>
       <div class="table scope-table" role="table">
-        ${names.length ? names.map((name) => {
+        ${names?.length ? names.map((name) => {
           const folder = current ? store.folders.get(folderKey(current.workspace_drive_id, name))?.value : null;
           const state = folder ? folderState(folder) : null;
           return html`<div class="trow scope-row" role="row" key=${name} data-folder-id=${name}>
             <b>${name}</b>${state ? html`<span class="state"><${StatusIcon} kind=${folder.archive_state ? "done" : state.signal} />${folder.archive_state ? (folder.archive_state === "COMMITTED" ? "보존 완료" : "저장 완료") : state.word}</span>` : html`<span></span>`}
           </div>`;
-        }) : html`<${Empty} text="폴더 없음" />`}
+        }) : html`<${Empty} text=${error ? "범위 조회 실패" : names ? "폴더 없음" : "선택한 폴더 조회 중…"} />`}
       </div>
     <//>
   </section>`;
@@ -198,7 +199,7 @@ export function RunScreen({ id }) {
   const work = workOf(id);
   const answer = workDetail(id);
   const detail = answer.value;
-  const summary = detail?.summary || work;
+  const summary = work || detail?.summary;
   const current = summary ? workDrive(summary) : null;
   const failures = detail?.failures || [];
   const currentFailures = new Set();
@@ -219,7 +220,7 @@ export function RunScreen({ id }) {
   const trace = [`작업 ID ${summary.work_id}`, `Worker ${summary.worker_id || "배정 없음"}`, `하위 작업 ${formatCount(summary.child_job_count)}`, `결과 ${formatCount(summary.result_count)}`].join("\n");
   const children = detail?.children || [];
   const results = detail?.completed_work || [];
-  const scope = detail?.folder_ids || current?.scope || [];
+  const scope = current?.scope?.length ? current.scope : detail?.folder_ids;
   const holdLink = !current && summary.hold_count > 0;
   return [
     html`<${Crumbs} key="crumbs" items=${[["작업", "#/jobs"], [title]]} />`,
@@ -245,15 +246,15 @@ export function RunScreen({ id }) {
         <span class="problem-head"><${StatusIcon} kind="decide" /><span class="problem-line"><b>처리 방법 선택 필요</b><span>${formatCount(summary.hold_count)} 폴더 · 드라이브에서 선택</span></span><span></span><${Glyph} d=${GLYPH.next} /></span>
       </a>
     </section>` : null,
-    current && ["stage1", "stage2"].includes(workPhase(summary)) ? html`<${RunningJobs} key="running" drive=${current} />` : null,
+    current && !inspectionPending(summary) && ["stage1", "stage2"].includes(workPhase(summary)) ? html`<${RunningJobs} key="running" drive=${current} />` : null,
     html`<section key="children" class="section" id="run-children" aria-label="하위 작업">
-      <h2 class="section-title">하위 작업${" "}<span class="num">${formatCount(children.length)}</span></h2>
+      <h2 class="section-title">하위 작업${" "}<span class="num">${formatCount(detail ? children.length : summary.child_job_count)}</span></h2>
       <div class="child-list">
         ${detail === undefined ? html`<${Skeleton} n=${Math.min(summary.child_job_count || 1, 6)} cls="skel-child" />`
-          : children.length ? children.map((child) => html`<${ChildWork} key=${child.job.job_id} child=${child} />`) : html`<${Empty} text="하위 작업 없음" />`}
+          : children.length ? children.map((child) => html`<${ChildWork} key=${child.job.job_id} child=${child} runID=${id} />`) : html`<${Empty} text=${answer.error ? "하위 작업 조회 실패" : "하위 작업 없음"} />`}
       </div>
     </section>`,
     html`<${Results} key="results" items=${results} selected=${route.value.query.get("result") || ""} />`,
-    html`<${Scope} key="scope" names=${scope} current=${current} />`,
+    html`<${Scope} key="scope" names=${scope} count=${summary.folder_count} current=${current} error=${answer.error} />`,
   ];
 }

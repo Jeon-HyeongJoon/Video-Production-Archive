@@ -15,6 +15,16 @@ import (
 var version = "dev"
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "recovery" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		err := runRecovery(ctx, os.Args[2:], os.Stdout, os.Stderr)
+		stop()
+		if err != nil {
+			slog.Error("archive recovery", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	configurationPath := flag.String("config", "config.yaml", "path to the boot configuration")
 	check := flag.Bool("check-config", false, "validate configuration and exit")
 	showVersion := flag.Bool("version", false, "print version and exit")

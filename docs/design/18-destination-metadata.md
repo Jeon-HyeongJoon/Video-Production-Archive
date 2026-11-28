@@ -1,6 +1,6 @@
 # 18. 목적지 메타데이터의 기록과 대조
 
-이 설계는 ARCHIVE_PRIMARY 전체에서 무엇이 보관됐는지, 어떤 기록이 뒤처졌는지, 무엇을 근거로 복구할지를 정한다. 현재 기본 게시 형식은 v3다. 아래 7개 계약은 요구사항 카탈로그와 기본 통합 테스트에 연결되어 있다. [기존 패키지와 카탈로그](04-data-archive.md#6-아카이브-패키지와-보관됨) · [행사별 배치](17-source-classification-policy.md#3-실행과-목적지)
+이 설계는 ARCHIVE_PRIMARY 전체에서 무엇이 보관됐는지, 어떤 기록이 뒤처졌는지, 무엇을 근거로 복구할지를 정한다. 행사 목적지가 고정된 Worker 명세는 v4로 게시하고 기존 명세는 고정된 배치를 유지한다. [기존 패키지와 카탈로그](04-data-archive.md#6-아카이브-패키지와-보관됨) · [행사별 배치](17-source-classification-policy.md#3-실행과-목적지)
 
 ## 1. 원인과 재현 근거
 
@@ -47,7 +47,13 @@ v2는 `current.json`·`metadata.json`, v3는 `.archive-package.json`을 사용�
 | 영상·자막·근거 | 원본의 기술정보와 결과 영상의 길이·크기·해상도·codec·비트레이트를 각각 보존한다. 소스 합본의 `source_timeline`에는 입력 순서와 마커 시각을 둔다. STT 게시의 `files[]`는 `SUBTITLE`, `TRANSCRIPT`, `TRANSCRIPT_TEXT` 역할과 해시를 기록하고 `transcript_quality`는 품질 사유·건수를 보존한다. 미관측값은 추정하지 않는다. |
 | `archive-catalog.csv` | 기존 검색 열을 유지한다. 같은 `result_folder`에 여러 행이 있을 수 있다. package ID와 결과 영상 상대경로는 각각 유일하다. 각 행에서 채널 JSON과 게시된 자막으로 이동한다. `ARC-025` |
 
-후속 v4 쓰기 설계에서 행사 내 추가 게시는 행사 잠금 아래 이전 manifest revision을 확인하고 검증된 채널을 합친 뒤 행사 manifest를 마지막에 교체한다. 같은 이름의 공개 파일을 갱신할 때는 이전 revision bytes와 교체 의도를 먼저 내구성 있게 기록한다. 중단 시 이전 또는 새 manifest와 해시가 맞는 파일 묶음으로 복구한 뒤 읽기를 재개한다. 미완료 묶음은 정상 행으로 게시하지 않는다. 현재 시험 JSON은 원본 경로와 영상 checksum을 제공하지만 정식 package ID·revision 계약이 없다. 별도 원본 대조와 패키지 식별을 거치기 전에는 미해결 시험 결과로 보고한다.
+Worker는 실행 명세에 고정한 행사 ID와 메타데이터 상대경로를 받아 채널을 게시한다. 패키지 잠금 아래 주소를 예약하고 행사 잠금 안에서 현재 manifest를 읽어 다른 채널의 참조를 보존한다. 영상을 복사해 실제 크기·체크섬을 검증하고 채널 문서에 ffprobe 실측치와 정렬된 원본을 기록한다. 재실행은 동일한 검증 결과의 최초 게시 시각과 리비전을 재사용한다. `ARC-026`
+
+전사를 추가할 때 직전 리비전의 공개 파일을 검증한다. 새 전사·텍스트·자막을 채널 stem으로 쓰고 채널 문서에 품질 판정과 세 파일 해시를 기록한다. 루트 CSV 게시자는 패키지가 새 행이거나 재전송된 경우에도 현재 행사 참조 및 실제 파일과 행을 대조한다. 오래된 입력은 거부한다. `ARC-027`
+
+변경 파일은 행사별 내부 기록 디렉터리 `.archive-receipts/events/`에서 준비한다. 교체 전후 SHA-256, 이전 공개 문서와 sidecar bytes, 다음 파일을 동기화하고 루트 카탈로그 잠금 아래 교체 기록을 활성화한다. 순서대로 공개한 뒤 마지막에 `event.json`을 원자 교체한다. 중단된 교체 기록이 남아 있으면 검증에서 미완료로 보고한다. 다음 게시가 현재 파일의 해시와 남은 다음 파일을 확인하고 교체를 완료한다. 같은 기준과 세 파일이 일치하는 전사 재전송에는 추가 리비전이 생기지 않는다. `ARC-028`
+
+현재 시험 JSON은 원본 경로와 영상 checksum을 제공하지만 정식 package ID·revision 계약이 없다. 별도 원본 대조와 패키지 식별을 거치기 전에는 미해결 시험 결과로 보고한다.
 
 ## 5. 게시 중단과 복구
 
@@ -59,7 +65,7 @@ v2는 다음 리비전의 불변 metadata를 먼저 기록해 최초 게시 시�
 
 - **수정 전 검사.** 패키지 잠금 아래 실제 ID·layout·현재 revision·metadata 상대경로를 읽고 고정 명세와 비교한다. 경로가 다르면 첫 파일 쓰기 전에 `PACKAGE_LAYOUT_PATH_MISMATCH`를 기록한다. 올바른 명세가 재전송되면 같은 기준의 바로 다음 리비전과 세 sidecar checksum이 정확히 맞을 때만 기존 결과를 돌려준다. 더 뒤의 revision은 오래된 작업과 별도로 대조한다. `ARC-011`, `ARC-021`
 - **루트 병합.** 패키지 게시와 CSV 교체 사이에 중단되면 `CATALOG_PENDING` 근거를 남긴다. 루트 잠금 아래 더 낮은 리비전, 같은 리비전의 다른 digest 또는 충돌하는 행은 거부하고 동일한 행은 같은 checksum으로 멱등 처리한다. 더 높은 리비전은 현재 패키지와 대조한 뒤 반영한다. 다른 패키지의 행은 유지한다. `ARC-024`
-- **재생성.** 먼저 읽기 전용 보고서에 누락·변경·고아 행과 이전/이후 revision·digest를 기록한다. 미등록 결과나 읽기 누락이 있으면 전체 CSV 교체를 중단한다. 적용할 때 목적지 identity·기준 CSV 해시·관련 manifest를 다시 대조한다. 여러 잠금이 동시에 필요하면 목적지 카탈로그 → 행사 → 패키지 순으로 잡는다. 일반 패키지 게시는 패키지 잠금을 놓은 뒤 루트 게시를 요청한다. 범위를 확인한 경우에만 임시 CSV를 재파싱·동기화·원자 교체하고 재검증 보고서를 연결한다. `ARC-018`, `ARC-023`
+- **재생성.** 먼저 읽기 전용 보고서에 누락·변경·고아 행과 이전/이후 revision·digest를 기록한다. 미등록 결과나 읽기 누락이 있으면 전체 CSV 교체를 중단한다. 적용할 때 목적지 identity·기준 CSV 해시·관련 manifest를 다시 대조한다. 재생성은 루트 카탈로그 잠금 안에서 현재 기록을 읽는다. v4 쓰기는 패키지 주소 예약, 행사 갱신 순으로 잠그고 공개 파일 교체 동안만 루트 잠금을 함께 잡는다. 카탈로그를 잠근 reader는 다른 게시 잠금을 획득하지 않는다. 범위를 확인한 경우에만 임시 CSV를 재파싱·동기화·원자 교체하고 재검증 보고서를 연결한다. `ARC-018`, `ARC-023`
 - **실측 1건의 처리.** v2 리비전 4의 영상·자막·전사·텍스트 해시와 루트 행 리비전 1을 최신 보고서에서 확인한다. 다른 패키지를 포함한 전체 범위가 설명되면 리비전 4의 행 투영만 복구한다. 적용 전후 CSV 해시, 대상 ID와 여섯 열의 차이, 나머지 행의 보존, 사후 불일치 0건을 기록한다. 렌더·재전사·리비전 5 생성은 필요하지 않다. 원래 FAILED Job은 이력으로 두고 별도 복구 실행을 연결한다. 파일 자체가 다르면 패키지 검토로 분기한다.
 
 ## 6. 아키비스트가 확인할 근거
@@ -67,6 +73,8 @@ v2는 다음 리비전의 불변 metadata를 먼저 기록해 최초 게시 시�
 관리 검증은 `archive-catalog-maintenance` Job의 `verify` Step에서 실행한다. 결과 JSON은 별도 보고서 Storage에 게시하고, Control은 성공한 Worker 출력에서 요약과 보고서 checksum을 읽는다. 직접 CLI로 검사하면 같은 형식의 로컬 보고서를 얻는다. 읽기 전용 `archive.system.status.get.v1`에 `destination_catalogs[]`를 추가한다. 목적지 Storage ID별로 마지막 검증 보고서 ID·관측 시각·CSV SHA-256·일치·불일치·미해결 수·다음 확인 항목을 제공한다. 시스템 상태는 원본 선택이나 실행 고정 없이 조회한다. 상세 목록은 보고서 참조로 읽고 기본 응답에는 파일 경로나 자막 원문을 싣지 않는다. 알려진 게시 뒤 사후 대조 전이면 `STALE`, 미관측은 `NOT_OBSERVED`, 빈 목적지는 `EMPTY`, 부분 조사는 `INCOMPLETE`, 확인된 행 차이는 `MISMATCH`로 표시한다. 범위가 불완전하면서 차이도 발견된 경우에는 두 근거를 모두 보존한다. 이전 보고서만으로 오프라인 목적지가 현재 일치한다고 표시하지 않는다. 읽기 요청 자체는 복구 명령을 발생시키지 않는다. `MCP-014`
 
 ## 7. 구현 순서와 인수
+
+운영 목록의 뒤처진 행을 복구할 때에는 검증 결과를 별도 Storage에 게시하고, 그 출력의 ID·경로·SHA-256을 재생성 명세의 `ARCHIVE_CATALOG_VERIFICATION` 입력으로 고정한다. 완전히 조사한 보고서에는 현재 CSV와 패키지들로 재구성할 CSV의 SHA-256이 함께 남는다. 적용 시 Worker가 목적지와 두 지문을 다시 대조하므로 확인한 뒤 다른 채널이 갱신된 경우에는 새 보고서를 읽어야 한다. 기존 결과가 예상 지문과 일치하면 파일을 다시 교체하지 않는다. 보고서 참조가 없는 기존 정비 명세는 전체 검증·재생성 동작을 유지한다. `ARC-030`
 
 | 순서 | 요구사항 | 대응 테스트 |
 |---|---|---|
@@ -77,6 +85,10 @@ v2는 다음 리비전의 불변 metadata를 먼저 기록해 최초 게시 시�
 | 2 | DSH-046 | TestDestinationRunSummaryCountsOnlyProvenPackagePublications |
 | 2 | MCP-014 | TestDestinationStatusReturnsScopedVerificationEvidenceWithoutRun |
 | 3 | ARC-025 | TestDestinationEventCatalogUsesOneRowPerVerifiedChannel |
+| 4 | ARC-026 | TestWorkerPublishesConcurrentEventChannelsAtTheirPreviewPaths |
+| 4 | ARC-027 | TestWorkerRevisesOneEventChannelAndKeepsItsCatalogReceiptCurrent |
+| 4 | ARC-028 | TestEventPublicationResumesAfterEachPublicRenameBoundary |
+| 4 | ARC-029 | TestWorkerReplaysFrozenPreEventOrganizePaths |
 
 개별 계약은 `go test -run '^TestDestination' -count=1 ./internal/adapter/archivecatalog ./internal/application/workerexecutor ./internal/application/archiveintakeworkspace ./internal/adapter/httpmcp`로 실행한다. 전체 요구사항과 테스트는 `make verify`로 대조한다.
 

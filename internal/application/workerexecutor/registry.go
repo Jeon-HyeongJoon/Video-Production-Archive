@@ -26,6 +26,7 @@ import (
 	"videoarchive/internal/core/archive"
 	"videoarchive/internal/core/execution"
 	"videoarchive/internal/core/qc"
+	"videoarchive/internal/core/subtitle"
 	"videoarchive/internal/core/vocabulary"
 	"videoarchive/internal/core/workflow"
 )
@@ -192,10 +193,6 @@ func (registry *Registry) ExecuteOperation(ctx context.Context, spec execution.S
 		if failure, classified := storageFailure(err, operationStorageID(spec)); classified {
 			return failure
 		}
-		var failedQC *qc.Failure
-		if errors.As(err, &failedQC) {
-			return workerclient.ExecutionResult{FailureClass: workflow.FailureInput, ErrorClass: "QC_CHECK_FAILED", CauseCode: "QC_CHECK_FAILED", ErrorSummary: failedQC.Error(), QCFailure: failedQC, LogReference: "worker://qc-check-failed"}
-		}
 		return operationFailureResult(spec, err)
 	}
 	reportPhase(execution.ProgressCheckingOutputs)
@@ -356,6 +353,16 @@ func operationFailureResult(spec execution.StepExecutionSpec, err error) workerc
 		logReference = artifact.Reference
 	}
 	class, errorClass := workflow.FailureTransient, "STEP_EXECUTION_FAILED"
+	if errors.Is(err, subtitle.ErrNoTimedCues) {
+		class, errorClass = workflow.FailureInput, "SUBTITLE_TIMING_REVIEW_REQUIRED"
+	}
+	var failedQC *qc.Failure
+	if errors.As(err, &failedQC) {
+		if processLog == nil {
+			logReference = "worker://qc-check-failed"
+		}
+		return workerclient.ExecutionResult{FailureClass: workflow.FailureInput, ErrorClass: "QC_CHECK_FAILED", CauseCode: "QC_CHECK_FAILED", ErrorSummary: failedQC.Error(), QCFailure: failedQC, LogReference: logReference, ProcessLog: processLog, ProcessExitCode: exitCode}
+	}
 	var decode *ffmpeg.DecodeFailure
 	if errors.As(err, &decode) {
 		class, errorClass = workflow.FailureInput, "SOURCE_DECODE_FAILED"
@@ -405,8 +412,19 @@ func operationFailureDetails(operation execution.Operation, err error) (string, 
 		summary = "Media operation failed"
 	}
 	var exitError *osexec.ExitError
+	if errors.Is(err, ffmpeg.ErrQCDecodeExecution) {
+		var exitCode *int
+		if errors.As(err, &exitError) {
+			code := exitError.ExitCode()
+			exitCode = &code
+		}
+		return "QC_DECODE_EXECUTION_FAILED", "FFmpeg could not complete the full video and audio decode", exitCode
+	}
 	if errors.As(err, &exitError) {
 		exitCode := exitError.ExitCode()
+		if operation == execution.OperationQCRendition && errors.Is(err, ffprobe.ErrProbeFailed) {
+			return "FFPROBE_EXECUTION_FAILED", "FFprobe could not read the QC target stream headers", &exitCode
+		}
 		if operation == execution.OperationTranscribeAudio {
 			var openFailure *whispercpp.OutputOpenFailure
 			if errors.As(err, &openFailure) {
@@ -445,6 +463,7 @@ func typedFailureCause(err error) (string, string, bool) {
 		{archivebundle.ErrPackageState, "ARCHIVE_PACKAGE_STATE_INVALID", "The Archive Package state does not permit this operation"},
 		{archivebundle.ErrInvalidRequest, "ARCHIVE_PACKAGE_REQUEST_INVALID", "The Archive Package request failed validation"},
 		{archivecatalog.ErrCatalogReconciliation, "ARCHIVE_CATALOG_RECONCILIATION_FAILED", "Archive Catalog reconciliation failed"},
+		{archivecatalog.ErrCatalogReviewStale, "ARCHIVE_CATALOG_REVIEW_STALE", "The destination or reviewed catalog changed; verify the current destination before retrying"},
 		{archivecatalog.ErrInvalidRequest, "ARCHIVE_CATALOG_REQUEST_INVALID", "The Archive Catalog request failed validation"},
 		{archivecatalog.ErrPublishFailed, "ARCHIVE_CATALOG_PUBLISH_FAILED", "Archive Catalog publication failed"},
 		{organizedmedia.ErrInvalidRequest, "ORGANIZED_MEDIA_REQUEST_INVALID", "The organized media request failed validation"},
@@ -461,6 +480,7 @@ func typedFailureCause(err error) (string, string, bool) {
 		{whispercpp.ErrPublish, "TRANSCRIPT_PUBLISH_FAILED", "The validated transcript could not be published"},
 		{whispercpp.ErrInvalidRequest, "WHISPER_REQUEST_INVALID", "The speech transcription request failed validation"},
 		{whispercpp.ErrTranscriptionFailed, "WHISPER_TRANSCRIPTION_FAILED", "Speech transcription failed"},
+		{subtitle.ErrNoTimedCues, "SUBTITLE_TIMING_REVIEW_REQUIRED", "Review point timestamps in the saved transcript before publishing subtitles"},
 		{subtitlefile.ErrInvalidRequest, "SUBTITLE_REQUEST_INVALID", "The subtitle request failed validation"},
 		{subtitlefile.ErrPublishFailed, "SUBTITLE_PUBLISH_FAILED", "Subtitle publication failed"},
 		{transcripttext.ErrInvalidRequest, "TRANSCRIPT_TEXT_REQUEST_INVALID", "The transcript text request failed validation"},

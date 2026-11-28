@@ -29,7 +29,11 @@ type progressRunner struct {
 }
 
 func (r *progressRunner) Run(ctx context.Context, executable string, args []string) error {
-	var latest, reported int64
+	part, _ := ctx.Value(sequencePositionKey{}).(sequencePosition)
+	if part.mux {
+		return r.stream.Run(ctx, executable, args)
+	}
+	latest, reported := part.offsetMillis, part.offsetMillis
 	var lastReport time.Time
 	report := func() {
 		if latest <= reported {
@@ -49,10 +53,10 @@ func (r *progressRunner) Run(ctx context.Context, executable string, args []stri
 			return
 		}
 		micros, err := strconv.ParseInt(value, 10, 64)
-		if err != nil || micros/1000 <= latest {
+		if err != nil || part.offsetMillis+micros/1000 <= latest {
 			return
 		}
-		latest = micros / 1000
+		latest = part.offsetMillis + micros/1000
 		if time.Since(lastReport) >= 30*time.Second {
 			report()
 		}
@@ -61,8 +65,8 @@ func (r *progressRunner) Run(ctx context.Context, executable string, args []stri
 	inputs := 1
 	if r.operation == execution.OperationRenderSourceSequence {
 		inputs = 0
-		for _, arg := range args {
-			if arg == "-i" {
+		for i, arg := range args {
+			if arg == "-i" && !(i >= 2 && args[i-2] == "-f" && args[i-1] == "ffmetadata") {
 				inputs++
 			}
 		}
@@ -77,7 +81,10 @@ func (r *progressRunner) Run(ctx context.Context, executable string, args []stri
 		if index, rejected := diagnostics.rejectedInput(err); rejected {
 			failure := &DecodeFailure{r.index, r.count, latest}
 			if r.operation == execution.OperationRenderSourceSequence {
-				failure.InputIndex, failure.InputCount = uint32(index+1), uint32(inputs)
+				failure.InputIndex, failure.InputCount = uint32(part.first+index+1), uint32(inputs)
+				if part.total > 0 {
+					failure.InputCount = uint32(part.total)
+				}
 			}
 			return errors.Join(err, failure)
 		}

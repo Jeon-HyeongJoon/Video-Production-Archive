@@ -25,6 +25,7 @@ import (
 	"videoarchive/internal/core/archive"
 	"videoarchive/internal/core/audio"
 	"videoarchive/internal/core/execution"
+	"videoarchive/internal/core/mediaanalysis"
 	"videoarchive/internal/core/transcription"
 	"videoarchive/internal/core/vocabulary"
 )
@@ -59,12 +60,21 @@ func (failure *OutputOpenFailure) Error() string {
 
 type OSRunner struct{}
 
+type directoryStreamRunner interface {
+	RunStreamsInDir(context.Context, string, string, []string, io.Writer, io.Writer) error
+}
+
 func (OSRunner) Run(ctx context.Context, executable string, arguments []string) error {
 	return (OSRunner{}).RunStreams(ctx, executable, arguments, nil, nil)
 }
 
 func (OSRunner) RunStreams(ctx context.Context, executable string, arguments []string, stdout, stderr io.Writer) error {
+	return (OSRunner{}).RunStreamsInDir(ctx, "", executable, arguments, stdout, stderr)
+}
+
+func (OSRunner) RunStreamsInDir(ctx context.Context, dir, executable string, arguments []string, stdout, stderr io.Writer) error {
 	process := exec.CommandContext(ctx, executable, arguments...)
+	process.Dir = dir
 	process.Stdout, process.Stderr = stdout, stderr
 	return process.Run()
 }
@@ -79,6 +89,7 @@ func (AtomicPublisher) Publish(temporaryPath, publishedPath string) error {
 }
 
 type Request struct {
+	SpeechRanges          []mediaanalysis.SpeechRange
 	InputIndex            uint32
 	InputCount            uint32
 	TranscriptID          string
@@ -169,7 +180,12 @@ func (transcriber *Transcriber) Transcribe(ctx context.Context, request Request)
 	if err != nil {
 		return transcription.Transcript{}, errors.Join(ErrTranscriptionFailed, err)
 	}
+	bounded := len(chunks) > 1 || len(request.SpeechRanges) > 0
+	var engineRequest chunkRequest
+	var cleanupEngine func()
 	var language string
+	var points []transcription.UnresolvedTiming
+	var undecodable []transcription.UndecodableText
 	segments := make([]transcription.Segment, 0)
 	for index, chunk := range chunks {
 		var observedPercent uint32
@@ -196,7 +212,16 @@ func (transcriber *Transcriber) Transcribe(ctx context.Context, request Request)
 		part, cached := checkpoints.load(index, chunk)
 		if !cached {
 			reportChunk(execution.ProgressStarted, float64(index)/float64(len(chunks)))
-			raw, runErr := transcriber.runChunk(ctx, request, profile, chunk, len(chunks), func(percent uint32) {
+			if cleanupEngine == nil {
+				_, canSetDirectory := transcriber.runner.(directoryStreamRunner)
+				engineRequest, cleanupEngine, err = prepareChunkRequest(request, canSetDirectory)
+				if err != nil {
+					reportChunk(execution.ProgressFailed, 0)
+					return transcription.Transcript{}, errors.Join(ErrTranscriptionFailed, err)
+				}
+				defer cleanupEngine()
+			}
+			raw, runErr := transcriber.runChunk(ctx, engineRequest, profile, chunk, bounded, func(percent uint32) {
 				observedPercent = percent
 				reportChunk(execution.ProgressProcessing, 0)
 			})
@@ -204,7 +229,7 @@ func (transcriber *Transcriber) Transcribe(ctx context.Context, request Request)
 				reportChunk(execution.ProgressFailed, 0)
 				return transcription.Transcript{}, runErr
 			}
-			part, err = parseChunk(raw, chunk, chunks[len(chunks)-1].LogicalEndMillis, len(chunks) == 1)
+			part, err = parseChunk(raw, chunk, chunks[len(chunks)-1].LogicalEndMillis, !bounded)
 			if err != nil {
 				reportChunk(execution.ProgressFailed, 0)
 				return transcription.Transcript{}, errors.Join(ErrTranscriptionFailed, ErrOutputInvalid, err)
@@ -218,18 +243,25 @@ func (transcriber *Transcriber) Transcribe(ctx context.Context, request Request)
 			return transcription.Transcript{}, errors.Join(ErrTranscriptionFailed, ErrOutputInvalid)
 		}
 		language = part.Language
+		points = append(points, part.UnresolvedTiming...)
+		undecodable = append(undecodable, part.UndecodableText...)
 		segments = append(segments, part.Segments...)
 		if !cached {
 			checkpoints.save(index, part)
 		}
 		reportChunk(execution.ProgressCompleted, float64(index+1)/float64(len(chunks)))
 	}
-	content, err := transcription.NewContent(language, numberSegments(segments))
+	content, err := (transcription.Content{Language: language, Segments: numberSegments(segments), UnresolvedTiming: points, UndecodableText: undecodable}).Normalize()
 	if err != nil {
 		checkpoints.clear()
 		return transcription.Transcript{}, errors.Join(ErrTranscriptionFailed, ErrOutputInvalid, err)
 	}
-	document := transcriptDocument{SchemaVersion: 1, ProfileReference: profile.Reference(), Content: content}
+	document := transcriptDocument{SchemaVersion: 1, ProfileReference: profile.Reference(), Content: content,
+		RootOriginalAssetIDs: audioArtifact.Artifact.Origin.RootOriginalAssetIDs,
+		InputTimelineID:      audioArtifact.Artifact.Origin.InputTimelineID}
+	if document.InputTimelineID != "" || len(audioArtifact.Artifact.Origin.InputArtifactIDs) > 0 {
+		document.AudioArtifactID = audioArtifact.Artifact.ID
+	}
 	payload, err := json.Marshal(document)
 	if err != nil {
 		return transcription.Transcript{}, err
@@ -237,10 +269,7 @@ func (transcriber *Transcriber) Transcribe(ctx context.Context, request Request)
 	digest := sha256.Sum256(payload)
 	artifact := archive.Artifact{
 		ID: strings.TrimSpace(request.TranscriptID), Path: artifactPath, Size: int64(len(payload)), Checksum: hex.EncodeToString(digest[:]),
-		Origin: archive.Provenance{
-			OriginalAssetID: audioArtifact.Artifact.Origin.OriginalAssetID, InputArtifactIDs: []string{audioArtifact.Artifact.ID}, ProcessingKind: vocabulary.ProcessingSTT,
-			ProcessorVersion: transcriber.processorVersion, ProfileVersion: profile.Reference(), CreatedBy: transcriber.workerID, CreatedAt: transcriber.clock(),
-		},
+		Origin: audioArtifact.Artifact.ChildProvenance(vocabulary.ProcessingSTT, transcriber.processorVersion, profile.Reference(), transcriber.workerID, transcriber.clock()),
 	}
 	transcript, err := transcription.NewTranscript(artifact, profile, content)
 	if err != nil {
@@ -297,10 +326,37 @@ func (transcriber *Transcriber) planRequestChunks(request Request) ([]speechChun
 		return nil, err
 	}
 	chunks, err := planSpeechChunks(input, transcriber.chunkPolicy)
-	return chunks, errors.Join(err, input.Close())
+	if err = errors.Join(err, input.Close()); err != nil || len(request.SpeechRanges) == 0 {
+		return chunks, err
+	}
+	// Measured chunk boundaries still limit long ranges. Trim context at each
+	// excluded span so the engine cannot read music or neighboring clips.
+	var selected []speechChunk
+	var previousEnd int64
+	var index int
+	for _, r := range request.SpeechRanges {
+		if r.StartMillis < previousEnd || r.EndMillis <= r.StartMillis {
+			return nil, ErrInvalidRequest
+		}
+		previousEnd = r.EndMillis
+		for index < len(chunks) && chunks[index].LogicalEndMillis <= r.StartMillis {
+			index++
+		}
+		for j := index; j < len(chunks) && chunks[j].LogicalStartMillis < r.EndMillis; j++ {
+			c := chunks[j]
+			selected = append(selected, speechChunk{
+				LogicalStartMillis: max(r.StartMillis, c.LogicalStartMillis), LogicalEndMillis: min(r.EndMillis, c.LogicalEndMillis),
+				ProcessStartMillis: max(r.StartMillis, c.ProcessStartMillis), ProcessEndMillis: min(r.EndMillis, c.ProcessEndMillis),
+			})
+		}
+	}
+	if len(selected) == 0 {
+		return nil, ErrInvalidRequest
+	}
+	return selected, nil
 }
 
-func (transcriber *Transcriber) runChunk(ctx context.Context, request Request, profile transcription.Profile, chunk speechChunk, count int, onPercent func(uint32)) ([]byte, error) {
+func (transcriber *Transcriber) runChunk(ctx context.Context, request chunkRequest, profile transcription.Profile, chunk speechChunk, bounded bool, onPercent func(uint32)) ([]byte, error) {
 	// A replay can use the same execution token while an interrupted engine's
 	// raw JSON still exists or arrives late. Only normalized checkpoints are
 	// reusable. Give each subprocess its own file in the target directory.
@@ -322,7 +378,7 @@ func (transcriber *Transcriber) runChunk(ctx context.Context, request Request, p
 		}
 	}
 	arguments := []string{"-m", whisperPathArgument(request.ResolvedModelPath), "-f", whisperPathArgument(request.ResolvedAudioPath)}
-	if count > 1 {
+	if bounded {
 		arguments = append(arguments,
 			"-ot", strconv.FormatInt(chunk.ProcessStartMillis, 10),
 			"-d", strconv.FormatInt(chunk.ProcessEndMillis-chunk.ProcessStartMillis, 10),
@@ -330,10 +386,25 @@ func (transcriber *Transcriber) runChunk(ctx context.Context, request Request, p
 	}
 	// whisper appends .json to -of before opening the file.
 	outputArgument := strings.TrimSuffix(whisperPathArgument(rawPath), ".json")
+	if request.workingDirectory != "" {
+		outputArgument = strings.TrimSuffix(rawName, ".json")
+	}
 	arguments = append(arguments, "-oj", "-of", outputArgument, "-l", profile.Language, "-t", strconv.Itoa(profile.ThreadCount), "-np")
 	var runErr error
 	var observedPercent uint32
-	if stream, ok := transcriber.runner.(execution.StreamRunner); ok && request.InputRoot != nil {
+	var runStreams func(context.Context, string, []string, io.Writer, io.Writer) error
+	if request.workingDirectory != "" {
+		runner, ok := transcriber.runner.(directoryStreamRunner)
+		if !ok {
+			return nil, errors.Join(ErrTranscriptionFailed, ErrInvalidRequest)
+		}
+		runStreams = func(ctx context.Context, exe string, args []string, out, diagnostic io.Writer) error {
+			return runner.RunStreamsInDir(ctx, request.workingDirectory, exe, args, out, diagnostic)
+		}
+	} else if stream, ok := transcriber.runner.(execution.StreamRunner); ok {
+		runStreams = stream.RunStreams
+	}
+	if runStreams != nil && request.InputRoot != nil {
 		// Only numeric whisper progress reaches the reporter. Limit live updates to ten per chunk.
 		openFailureLine := "open: failed to open '" + outputArgument + ".json' for writing"
 		var observedFailure error
@@ -342,7 +413,11 @@ func (transcriber *Transcriber) runChunk(ctx context.Context, request Request, p
 			case openFailureLine:
 				failure := &OutputOpenFailure{}
 				if runtime.GOOS == "windows" {
-					failure.WindowsPathUnits = len(utf16.Encode([]rune(rawPath)))
+					measuredPath := rawPath
+					if request.workingDirectory != "" {
+						measuredPath = outputArgument + ".json"
+					}
+					failure.WindowsPathUnits = len(utf16.Encode([]rune(measuredPath)))
 					failure.ExtendedPath = strings.HasPrefix(outputArgument, `\\?\`)
 				}
 				observedFailure = failure
@@ -366,11 +441,13 @@ func (transcriber *Transcriber) runChunk(ctx context.Context, request Request, p
 			}
 		}}
 		arguments[len(arguments)-1] = "-pp"
-		runErr = stream.RunStreams(ctx, transcriber.executable, arguments, nil, &lines)
+		runErr = runStreams(ctx, transcriber.executable, arguments, nil, &lines)
 		lines.Flush()
 		if runErr != nil && observedFailure != nil {
 			runErr = errors.Join(runErr, observedFailure)
 		}
+	} else if request.workingDirectory != "" {
+		runErr = runStreams(ctx, transcriber.executable, arguments, nil, nil)
 	} else {
 		runErr = transcriber.runner.Run(ctx, transcriber.executable, arguments)
 	}
@@ -425,9 +502,12 @@ func whisperPathArgument(name string) string {
 }
 
 type transcriptDocument struct {
-	SchemaVersion    uint32                `json:"schema_version"`
-	ProfileReference string                `json:"profile_reference"`
-	Content          transcription.Content `json:"content"`
+	AudioArtifactID      string                `json:"audio_artifact_id,omitempty"`
+	RootOriginalAssetIDs []string              `json:"root_original_asset_ids,omitempty"`
+	InputTimelineID      string                `json:"input_timeline_id,omitempty"`
+	SchemaVersion        uint32                `json:"schema_version"`
+	ProfileReference     string                `json:"profile_reference"`
+	Content              transcription.Content `json:"content"`
 }
 
 type whisperOutput struct {
@@ -436,8 +516,8 @@ type whisperOutput struct {
 	} `json:"result"`
 	Transcription []struct {
 		Offsets struct {
-			From int64 `json:"from"`
-			To   int64 `json:"to"`
+			From *int64 `json:"from"`
+			To   *int64 `json:"to"`
 		} `json:"offsets"`
 		Text string `json:"text"`
 	} `json:"transcription"`
@@ -447,19 +527,59 @@ type whisperOutput struct {
 // absolute even when the first returned cue predates the requested window.
 func parseChunk(payload []byte, chunk speechChunk, duration int64, single bool) (transcription.Content, error) {
 	var output whisperOutput
-	if !utf8.Valid(payload) {
-		return transcription.Content{}, ErrOutputInvalid
-	}
 	if err := json.Unmarshal(payload, &output); err != nil {
 		return transcription.Content{}, err
+	}
+	var damaged map[int]json.RawMessage
+	if !utf8.Valid(payload) {
+		var err error
+		damaged, err = damagedTextTokens(payload)
+		if err != nil {
+			return transcription.Content{}, err
+		}
 	}
 	language := strings.ToLower(strings.TrimSpace(output.Result.Language))
 	if language == "" || output.Transcription == nil {
 		return transcription.Content{}, transcription.ErrInvalidContent
 	}
 	segments := make([]transcription.Segment, 0, len(output.Transcription))
-	for _, raw := range output.Transcription {
-		start, end := raw.Offsets.From, raw.Offsets.To
+	var points []transcription.UnresolvedTiming
+	var undecodable []transcription.UndecodableText
+	var previousEnd int64
+	for i, raw := range output.Transcription {
+		if raw.Offsets.From == nil || raw.Offsets.To == nil {
+			return transcription.Content{}, ErrOutputInvalid
+		}
+		start, end := *raw.Offsets.From, *raw.Offsets.To
+		// Validate time ordering before removing a damaged cue from a single
+		// window. A text error cannot justify accepting overlapping timings.
+		if single && len(damaged) != 0 && start != end && start < duration && end > 0 {
+			from, to := max(start, int64(0)), min(end, duration)
+			if from < previousEnd || to <= from {
+				return transcription.Content{}, ErrOutputInvalid
+			}
+			previousEnd = to
+		}
+		if token := damaged[i]; token != nil {
+			if start < 0 || end <= start || end > duration {
+				return transcription.Content{}, ErrOutputInvalid
+			}
+			midpoint := start + (end-start)/2
+			if midpoint >= chunk.LogicalStartMillis && midpoint < chunk.LogicalEndMillis {
+				undecodable = append(undecodable, transcription.UndecodableText{
+					StartMillis: start, EndMillis: end, RawJSON: token,
+				})
+			}
+			continue
+		}
+		if start == end {
+			// Adjacent chunk windows overlap. A boundary point belongs to the next
+			// logical chunk, except for the end of the recording.
+			if start >= chunk.LogicalStartMillis && (start < chunk.LogicalEndMillis || start == duration && chunk.LogicalEndMillis == duration) && strings.TrimSpace(raw.Text) != "" {
+				points = append(points, transcription.UnresolvedTiming{AtMillis: start, Text: raw.Text})
+			}
+			continue
+		}
 		if start >= duration || end <= 0 {
 			continue
 		}
@@ -478,13 +598,54 @@ func parseChunk(payload []byte, chunk speechChunk, duration int64, single bool) 
 		}
 		segments = append(segments, transcription.Segment{StartMillis: start, EndMillis: end, Text: raw.Text})
 	}
+	if len(undecodable) > 0 && len(segments) == 0 {
+		return transcription.Content{}, ErrOutputInvalid
+	}
 	if !single {
 		segments = mergeChunkOverlaps(segments)
-		if len(segments) == 0 {
+		if len(segments) == 0 && len(points) == 0 {
 			return transcription.Content{Language: language}, nil
 		}
 	}
-	return transcription.NewContent(language, numberSegments(segments))
+	return (transcription.Content{Language: language, Segments: numberSegments(segments), UnresolvedTiming: points, UndecodableText: undecodable}).Normalize()
+}
+
+// Go's JSON decoder replaces invalid UTF-8 in strings. Retain the original
+// quoted tokens and reject the response if any bad byte is outside these cues.
+func damagedTextTokens(payload []byte) (map[int]json.RawMessage, error) {
+	var document struct {
+		Transcription []struct{ Text json.RawMessage } `json:"transcription"`
+	}
+	if err := json.Unmarshal(payload, &document); err != nil {
+		return nil, ErrOutputInvalid
+	}
+	damaged := make(map[int]json.RawMessage)
+	remaining := invalidUTF8Bytes(payload)
+	for i, cue := range document.Transcription {
+		if n := invalidUTF8Bytes(cue.Text); n > 0 {
+			if len(cue.Text) < 2 || cue.Text[0] != '"' {
+				return nil, ErrOutputInvalid
+			}
+			remaining -= n
+			damaged[i] = cue.Text
+		}
+	}
+	if remaining != 0 || len(damaged) == 0 {
+		return nil, ErrOutputInvalid
+	}
+	return damaged, nil
+}
+
+func invalidUTF8Bytes(value []byte) int {
+	count := 0
+	for len(value) > 0 {
+		r, n := utf8.DecodeRune(value)
+		if r == utf8.RuneError && n == 1 {
+			count++
+		}
+		value = value[n:]
+	}
+	return count
 }
 
 func numberSegments(segments []transcription.Segment) []transcription.Segment {

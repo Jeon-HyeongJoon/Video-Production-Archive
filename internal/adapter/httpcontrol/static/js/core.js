@@ -31,6 +31,7 @@ export async function mutation(path, payload) {
       }).finally(() => { csrfRequest = null; });
       await csrfRequest;
     }
+    if (locked) throw new Error("연결 끊김");
     const response = await fetch(path, {
       method: "POST", credentials: "same-origin",
       headers: { Accept: "application/json", "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
@@ -85,7 +86,7 @@ export const labels = {
     NONCONSECUTIVE_SEQUENCE: "영상 순서가 이어지지 않음", INCOMPATIBLE_SEQUENCE: "영상 형식이 서로 다름", INVALID_OVERRIDE: "선택한 처리 방법을 적용할 수 없음",
   },
   stage: {
-    organize: "영상 정리", archive_package_revision: "보관 결과 갱신",
+    inspect: "원본 확인", organize: "영상 정리", archive_package_revision: "보관 결과 갱신",
     classification: "처리 방식 결정", markers: "영상 구간 정리", render: "영상 변환", qc: "결과 검사", archive: "결과 저장", gate: "자막·텍스트 시작", audio: "음성 준비",
     transcript: "음성을 텍스트로 변환", transcript_text: "텍스트 파일 생성", subtitle: "자막 생성", add: "결과에 추가", catalog: "영상 목록 갱신", job_pending: "작업 준비",
   },
@@ -105,7 +106,7 @@ export const labels = {
   storageRole: { SOURCE_MEDIA: "가져올 영상", ARCHIVE_PRIMARY: "결과 저장 위치" },
   storageAccess: { LOCAL: "로컬 저장소", MOUNTED_NETWORK: "네트워크 드라이브", ATTACHED_VOLUME: "새 드라이브", FTP: "FTP", SFTP: "SFTP" },
   volumeConnection: { CONNECTED: "연결됨", DISCONNECTED: "연결 해제됨", UNKNOWN: "확인 불가" },
-  transcriptQuality: { SEGMENT_TOO_LONG: "음성 인식 구간이 김", LOW_TEXT_DENSITY: "인식된 글자가 적음" },
+  transcriptQuality: { UNDECODABLE_TEXT: "자막 문구 판독 필요", UNRESOLVED_TIMING: "자막 표시 구간 미확정", REPEATED_SEGMENT_TEXT: "같은 자막이 연속 반복됨", SEGMENT_TOO_LONG: "음성 인식 구간이 김", LOW_TEXT_DENSITY: "인식된 글자가 적음" },
   admission: { OFFLINE: "연결되지 않음", DISABLED: "사용 안 함", NOT_ACCEPTING_WORK: "새 작업을 받지 않음" },
   template: { "occasion-recording": "행사 기록", "vj-compilation": "VJ 모음", "final-edit": "최종 편집", "large-file-intake": "대용량 입고" },
 };
@@ -134,6 +135,8 @@ const MONTH_DAY = new Intl.DateTimeFormat("ko-KR", { month: "2-digit", day: "2-d
 export function formatCount(value) {
   return COUNT.format(value || 0);
 }
+
+export const videoCount = (row) => row.video_count_unknown ? "미확정" : formatCount(row.video_count);
 
 export function formatBytes(value) {
   if (!value) return "0 GB";
@@ -195,8 +198,26 @@ export function mediaDuration(millis) {
   return hours ? `${hours}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}` : `${minutes}:${String(seconds).padStart(2, "0")}`;
 }
 
+export function inspectionPhaseText(phase) {
+  return { ORIGINAL_CHECK: "원본 확인", SPEECH_ASSESSMENT: "STT 필요 여부 판별", FILE_COMPLETE: "원본 확인 완료" }[phase] || "원본 확인";
+}
+
 export function itemProgressText(item) {
   if (!item?.total) return "";
+  if (item.operation === "INSPECT_MEDIA") {
+    const counts = [item.speech_required, item.speech_skipped, item.speech_review];
+    const parts = [inspectionPhaseText(item.inspection_phase), `원본 ${formatCount(item.completed)}/${formatCount(item.total)}개 완료`];
+    if (item.current) parts.push(`${formatCount(item.current)}번째 원본`);
+    if (counts.every(Number.isInteger)) {
+      const remaining = item.total - counts.reduce((sum, value) => sum + value, 0);
+      parts.push(`전사 대상 ${formatCount(counts[0])} · 제외 ${formatCount(counts[1])} · 검토 ${formatCount(counts[2])}`);
+      if (remaining > 0) parts.push(`미판정 ${formatCount(remaining)}`);
+    } else {
+      parts.push("전사 판정 미확인");
+    }
+    if (item.attempt > 1) parts.push(`${item.attempt}번째 시도`);
+    return parts.join(" · ");
+  }
   const unit = { RENDER_SOURCE_SEQUENCE: "합본", EXTRACT_SPEECH_AUDIO: "음성", TRANSCRIBE_AUDIO: "전사" }[item.operation] || "영상";
   const parts = [`${unit} ${formatCount(item.completed)}/${formatCount(item.total)}개 완료`];
   if (item.current) parts.push(`${formatCount(item.current)}번째${item.name ? " " + item.name : ""}`);

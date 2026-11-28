@@ -63,6 +63,15 @@ type Provenance struct {
 	CreatedAt            time.Time
 }
 
+// ChildProvenance preserves the root source identity and records the immediate parent.
+func (parent Artifact) ChildProvenance(kind vocabulary.ProcessingKind, processor, profile, worker string, created time.Time) Provenance {
+	return Provenance{
+		OriginalAssetID: parent.Origin.OriginalAssetID, RootOriginalAssetIDs: append([]string(nil), parent.Origin.RootOriginalAssetIDs...),
+		InputTimelineID: parent.Origin.InputTimelineID, InputArtifactIDs: []string{parent.ID}, ProcessingKind: kind,
+		ProcessorVersion: processor, ProfileVersion: profile, CreatedBy: worker, CreatedAt: created,
+	}
+}
+
 type Artifact struct {
 	ID       string
 	Path     string
@@ -85,6 +94,11 @@ func (a Artifact) ValidateDerived() error {
 		return err
 	}
 	return nil
+}
+
+func (p Provenance) ValidSource() bool {
+	_, err := normalizeProvenance(p)
+	return err == nil
 }
 
 func normalizeProvenance(source Provenance) (Provenance, error) {
@@ -178,6 +192,7 @@ type ManifestVerification struct {
 }
 
 type CommitEvidence struct {
+	LayoutVersion   PackageLayoutVersion `json:"layout_version,omitempty"`
 	PackageID       string
 	PackageRevision uint64
 	ManifestDigest  string
@@ -204,9 +219,19 @@ func ValidateCommit(evidence CommitEvidence) error {
 	validManifest := evidence.Manifest.ID != "" && evidence.Manifest.PackageID == evidence.PackageID &&
 		evidence.Manifest.PackageRevision == evidence.PackageRevision && evidence.Manifest.ManifestDigest == evidence.ManifestDigest &&
 		!evidence.Manifest.VerifiedAt.IsZero()
+	required := RequiredPackageSidecars()
+	switch evidence.LayoutVersion {
+	case 0, PackageLayoutDateRevisionTree, PackageLayoutFlatResultFolder:
+	case PackageLayoutCompactResultFolder:
+		required = []string{".archive-package.json", "video-info.csv"}
+	case PackageLayoutEventFolder:
+		required = []string{"event.json"}
+	default:
+		return ErrCommitPrecondition
+	}
 	validSidecars := evidence.Sidecars.ID != "" && evidence.Sidecars.PackageID == evidence.PackageID &&
 		evidence.Sidecars.PackageRevision == evidence.PackageRevision && !evidence.Sidecars.VerifiedAt.IsZero() &&
-		containsEvery(evidence.Sidecars.Required, RequiredPackageSidecars()) && containsEvery(evidence.Sidecars.Present, RequiredPackageSidecars())
+		containsEvery(evidence.Sidecars.Required, required) && containsEvery(evidence.Sidecars.Present, evidence.Sidecars.Required)
 	if evidence.PackageID == "" || evidence.PackageRevision == 0 || !sha256Pattern.MatchString(evidence.ManifestDigest) ||
 		!validQC || !validApproval || !validSidecars || !validManifest ||
 		len(evidence.Copies) < 2 || len(uniqueDevices) < 2 {
@@ -414,6 +439,10 @@ func (root *StorageRoot) Overlaps(other *StorageRoot) bool {
 }
 
 func (root *StorageRoot) Close() error { return root.root.Close() }
+
+// DirectoryHandle identifies the mounted volume of this opened capability.
+// The caller owns the returned handle.
+func (root *StorageRoot) DirectoryHandle() (*os.File, error) { return root.root.Open(".") }
 
 // ExternalProcessPath resolves a normalized relative path beneath this
 // capability for an argument-array subprocess. Callers must keep every
@@ -632,6 +661,18 @@ func (root *StorageRoot) Exists(requested string) (bool, error) {
 		return false, nil
 	}
 	return false, ErrUnsafeStoragePath
+}
+
+// Mkdir creates one new directory inside the capability and fails if it exists.
+func (root *StorageRoot) Mkdir(requested string, permission os.FileMode) error {
+	clean, err := root.safeRelative(requested)
+	if err != nil {
+		return err
+	}
+	if err := root.root.Mkdir(clean, permission); err != nil {
+		return storageIOError(err)
+	}
+	return nil
 }
 
 func (root *StorageRoot) MkdirAll(requested string, permission os.FileMode) error {

@@ -11,13 +11,13 @@ import (
 	"strconv"
 	"strings"
 
-	"videoarchive/internal/core/archive"
 	"videoarchive/internal/core/vocabulary"
 	"videoarchive/internal/core/worker"
 )
 
 // EventContext contains listing evidence pinned before inspecting a selection.
 type EventContext struct {
+	Placement                  *OccasionPlacement `json:",omitempty"`
 	ListingDigest              string
 	ListingChanged             bool `json:",omitempty"`
 	InputRevision              uint64
@@ -41,7 +41,7 @@ type ListingContext struct {
 	CopyCandidates []string
 }
 
-var eventDate = regexp.MustCompile(`^([0-9]{2})([-.]?)([0-9]{2})([-.]?)([0-9]{2})(.*)$`)
+var eventDate = regexp.MustCompile(`^([0-9]{4}|[0-9]{2})([-.]?)([0-9]{2})([-.]?)([0-9]{2})(.*)$`)
 var positionName = regexp.MustCompile(`고정\s*캠|천장\s*(?:캠|[0-9]+번)|메인\s*캠|측면\s*캠|우측카메라|^[123]번\s*캠$`)
 
 func eventAnchor(folder string) (string, []string) {
@@ -59,10 +59,11 @@ func eventAnchor(folder string) (string, []string) {
 			continue
 		}
 		token := match[1] + match[3] + match[5]
-		if date != "" && date != token {
+		title := strings.Trim(match[6], " _-.[]")
+		if date != "" && (date != token || (title != "" && !strings.EqualFold(part, path.Base(anchor)))) {
 			return anchor, []string{strings.Join(parts[:i+1], "/")}
 		}
-		if date == "" && strings.Trim(match[6], " _-.[]") != "" {
+		if date == "" && title != "" {
 			anchor, date = strings.Join(parts[:i+1], "/"), token
 		}
 	}
@@ -111,15 +112,22 @@ func programBranch(folder, anchor string) (name, parent string) {
 	}
 	parent = anchor
 	for _, part := range strings.Split(strings.TrimPrefix(folder, anchor+"/"), "/") {
-		switch strings.ToLower(strings.Trim(part, " -_#().[]")) {
-		case "pgm":
-			return "PGM", parent
-		case "cln", "클린본":
-			return "CLN", parent
+		if channel := programLabel(part); channel != "" {
+			return channel, parent
 		}
 		parent = path.Join(parent, part)
 	}
 	return "", ""
+}
+
+func programLabel(part string) string {
+	switch strings.ToLower(strings.Trim(part, " -_#().[]")) {
+	case "pgm":
+		return "PGM"
+	case "cln", "클린본":
+		return "CLN"
+	}
+	return ""
 }
 
 func siblingOutput(folder string, dirs map[string]string) string {
@@ -156,17 +164,17 @@ func copyKey(f worker.MediaFolderObservation) string {
 	return string(encoded)
 }
 
-func uniqueStem(stem, key string, ambiguous bool) string {
-	if !ambiguous {
-		return stem
-	}
-	sum := sha256.Sum256([]byte(key))
-	return stem + "__" + hex.EncodeToString(sum[:6])
-}
-
 // InspectListing compares the entire READY revision, including folders outside
 // the subsequent selection. A partial snapshot cannot establish a missing peer.
-func InspectListing(obs worker.StorageObservation) map[string]*ListingContext {
+func InspectListing(volumeID string, obs worker.StorageObservation) map[string]*ListingContext {
+	return inspectListing(volumeID, obs, nil)
+}
+
+func (r *ClassificationRules) InspectListing(volumeID string, obs worker.StorageObservation) map[string]*ListingContext {
+	return inspectListing(volumeID, obs, r.effective())
+}
+
+func inspectListing(volumeID string, obs worker.StorageObservation, rules *ClassificationRules) map[string]*ListingContext {
 	if obs.DiscoveryState != vocabulary.FolderDiscoveryReady || obs.DiscoveryRevision == 0 {
 		return nil
 	}
@@ -185,9 +193,6 @@ func InspectListing(obs worker.StorageObservation) map[string]*ListingContext {
 	}
 	programs := map[string][]string{}
 	positions := map[string][]string{}
-	stems := map[string]string{}
-	roleCounts := map[[2]string]int{}
-	titleGroups := map[string]map[string]bool{}
 	for _, f := range obs.Folders {
 		anchor, conflict := eventAnchor(f.Folder)
 		c := &ListingContext{EventContext: EventContext{InputRevision: obs.DiscoveryRevision, EventFolder: anchor, ConflictingEventFolders: conflict, EditorialWitness: siblingOutput(f.Folder, outputs)}}
@@ -204,8 +209,8 @@ func InspectListing(obs worker.StorageObservation) map[string]*ListingContext {
 		for _, v := range f.Videos {
 			names = append(names, v.FileName)
 		}
-		role := AssessSourceRole(f.Folder, names)
-		if editorialPath(f.Folder) || c.EditorialWitness != "" {
+		role := assessSourceRole(f.Folder, names, rules)
+		if editorialPathForRules(f.Folder, rules) || c.EditorialWitness != "" || role.Role == RoleEditorial || NoiseCandidateKind(f.Folder, &role) != "" {
 			continue
 		}
 		pos, _ := positionBranch(f.Folder, anchor)
@@ -225,31 +230,9 @@ func InspectListing(obs worker.StorageObservation) map[string]*ListingContext {
 		case role.Role == RoleSource:
 			stem = "VJ-소스컷"
 		}
-		if role.Role == RoleRecording && f.VideoCount != 1 {
-			continue
+		if volumeID != "" && c.ListingDigest != "" {
+			c.Placement = newPlacement(volumeID, anchor, stem)
 		}
-		if role.Role == RoleSource {
-			if f.VideoCount < 2 {
-				continue
-			}
-			inputs := make([]Input, len(f.Videos))
-			for i, v := range f.Videos {
-				inputs[i].RelativePath = v.RelativePath
-			}
-			if _, order := orderNumberedSequence(inputs); order != sequenceOrdered {
-				continue
-			}
-		}
-		if stem == "" {
-			continue
-		}
-		stems[f.Folder] = archive.SafeWindowsFileStem(stem)
-		roleCounts[[2]string{anchor, strings.ToLower(stems[f.Folder])}]++
-		title := strings.ToLower(archive.SafeWindowsFileStem(path.Base(anchor)))
-		if titleGroups[title] == nil {
-			titleGroups[title] = map[string]bool{}
-		}
-		titleGroups[title][anchor] = true
 	}
 	for _, group := range copies {
 		if len(group) < 2 {
@@ -269,7 +252,8 @@ func InspectListing(obs worker.StorageObservation) map[string]*ListingContext {
 			}
 		}
 	}
-	for p, stem := range stems {
+	for _, f := range obs.Folders {
+		p := f.Folder
 		c := contexts[p]
 		anchor := c.EventFolder
 		if pos, parent := positionBranch(p, anchor); pos != "" {
@@ -286,24 +270,64 @@ func InspectListing(obs worker.StorageObservation) map[string]*ListingContext {
 			}
 			slices.Sort(c.OverlappingPositionFolders)
 			if len(c.ChannelFolders) == 0 || len(c.OverlappingPositionFolders) > 0 {
+				c.Placement = nil
 				continue
 			}
 		}
 		if len(c.ConflictingEventFolders) > 0 {
+			c.Placement = nil
+		}
+		if c.Placement == nil || len(f.Videos) == 0 || len(f.Videos) != f.VideoCount {
 			continue
 		}
-		title := archive.SafeWindowsFileStem(path.Base(anchor))
-		title = uniqueStem(title, anchor, len(titleGroups[strings.ToLower(title)]) > 1)
-		stem = uniqueStem(stem, p, roleCounts[[2]string{anchor, strings.ToLower(stem)}] > 1)
-		c.Preview = &EventPreview{Directory: title, Video: stem + ".mp4", Subtitle: stem + ".srt", Metadata: stem + ".json"}
+		folder := folderKey(p)
+		active := rules.effective()
+		sourceFolder := active.vj.match(folder) != ""
+		recordingFolder := active.recordingClue(folder) != "" || len(c.ChannelFolders) > 0
+		mayMerge := f.VideoCount >= 2
+		if rules != nil {
+			mayMerge = rules.render.VJMode == "merge_verified" && f.VideoCount >= rules.thresholds.SequenceMinFiles && !recordingFolder
+		}
+		if slices.ContainsFunc(f.Videos, func(video worker.MediaFileObservation) bool {
+			name := strings.ToLower(video.FileName)
+			vj, recording := active.vj.match(name) != "", active.recordingClue(name) != ""
+			if rules != nil && recording {
+				mayMerge = false
+			}
+			return conflictingCaptureRoles(sourceFolder, recordingFolder, vj, recording) || (rules != nil && rules.hold.match(name) != "")
+		}) {
+			continue
+		}
+		source := f.Videos[0].RelativePath
+		if mayMerge && (c.Placement.Channel == "VJ-소스컷" || c.Placement.Channel == "") {
+			inputs := make([]Input, len(f.Videos))
+			for i, file := range f.Videos {
+				inputs[i].RelativePath = file.RelativePath
+			}
+			if _, order := orderNumberedSequence(inputs); order == sequenceOrdered {
+				source = ""
+			}
+		}
+		preview := c.Placement.Output(p, source)
+		c.Preview = &preview
 	}
 	return contexts
 }
 
 func editorialPath(folder string) bool {
+	return editorialPathForRules(folder, nil)
+}
+
+func editorialPathForRules(folder string, rules *ClassificationRules) bool {
+	if rules != nil && rules.holdClue(folderKey(folder), "") != "" {
+		return true
+	}
 	for _, p := range strings.Split(folderKey(folder), "/") {
 		s := strings.Trim(p, " -_#().[]")
-		if s == "source" || s == "output" || s == "렌더링" || strings.Contains(s, "편집") || strings.Contains(s, "참고자료") || strings.Contains(s, "리허설") || strings.Contains(s, "사전준비") || editedLabel.MatchString(s) {
+		if s == "source" || s == "output" || s == "렌더링" {
+			return true
+		}
+		if rules == nil && (strings.Contains(s, "편집") || strings.Contains(s, "참고자료") || strings.Contains(s, "리허설") || strings.Contains(s, "사전준비") || editedLabel.MatchString(s)) {
 			return true
 		}
 	}

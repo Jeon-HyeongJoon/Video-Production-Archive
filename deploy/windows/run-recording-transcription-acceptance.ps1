@@ -5,6 +5,8 @@ param(
     [string]$WhisperExecutable,
     [Parameter(Mandatory = $true)]
     [string]$WhisperModel,
+    [string]$SpeechPython = $env:ARCHIVE_SPEECH_PYTHON,
+    [string]$SpeechModel = $env:ARCHIVE_SPEECH_MODEL,
     [string]$Revision = 'windows-acceptance-workspace'
 )
 
@@ -12,7 +14,10 @@ $ErrorActionPreference = 'Stop'
 $repository = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $ffmpeg = Join-Path $FFmpegDirectory 'ffmpeg.exe'
 $ffprobe = Join-Path $FFmpegDirectory 'ffprobe.exe'
-foreach ($requiredFile in @($ffmpeg, $ffprobe, $WhisperExecutable, $WhisperModel)) {
+if (-not $SpeechPython -or -not $SpeechModel) {
+    throw 'Supply -SpeechPython and -SpeechModel from the local speech-activity installation.'
+}
+foreach ($requiredFile in @($ffmpeg, $ffprobe, $WhisperExecutable, $WhisperModel, $SpeechPython, $SpeechModel)) {
     if (-not (Test-Path -LiteralPath $requiredFile -PathType Leaf)) {
         throw "Required acceptance file is unavailable: $requiredFile"
     }
@@ -55,6 +60,8 @@ try {
     }
 
     $env:ARCHIVE_WINDOWS_RECORDING_ACCEPTANCE = '1'
+    $env:ARCHIVE_SPEECH_PYTHON = $SpeechPython
+    $env:ARCHIVE_SPEECH_MODEL = $SpeechModel
     $env:ARCHIVE_MEDIA_PATH = $media
     $env:ARCHIVE_FFMPEG_PATH = $ffmpeg
     $env:ARCHIVE_FFPROBE_PATH = $ffprobe

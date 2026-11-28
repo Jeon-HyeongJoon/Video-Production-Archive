@@ -44,10 +44,11 @@ func (OSRunner) Output(ctx context.Context, executable string, arguments []strin
 }
 
 type Request struct {
-	InspectionID      string
-	OriginalAssetID   string
-	OriginalChecksum  string
-	ResolvedInputPath string
+	InspectionID           string
+	OriginalAssetID        string
+	OriginalChecksum       string
+	ResolvedInputPath      string
+	BeforeSpeechAssessment func()
 }
 
 type Inspector struct {
@@ -73,10 +74,15 @@ func (inspector *Inspector) Inspect(ctx context.Context, request Request) (media
 		strings.TrimSpace(request.OriginalChecksum) == "" || strings.TrimSpace(request.ResolvedInputPath) == "" {
 		return mediaanalysis.MediaInspection{}, ErrInvalidRequest
 	}
-	observed, _, err := inspector.probe(ctx, request.ResolvedInputPath)
+	document, err := inspector.probe(ctx, request.ResolvedInputPath, false)
 	if err != nil {
 		return mediaanalysis.MediaInspection{}, err
 	}
+	observed, err := document.inspection()
+	if err != nil {
+		return mediaanalysis.MediaInspection{}, err
+	}
+	observed.Method = mediaanalysis.StreamHeaders
 	observed.ID = request.InspectionID
 	observed.OriginalAssetID = request.OriginalAssetID
 	observed.OriginalChecksum = request.OriginalChecksum
@@ -140,18 +146,30 @@ func (inspector *Inspector) InspectStorageOutput(ctx context.Context, root *arch
 }
 
 func (inspector *Inspector) inspectOutputStreams(ctx context.Context, resolvedPath string) (qc.OutputObservation, error) {
-	observed, brand, err := inspector.probe(ctx, resolvedPath)
+	document, err := inspector.probe(ctx, resolvedPath, true)
+	if err != nil {
+		return qc.OutputObservation{}, err
+	}
+	observed, err := document.inspection()
 	if err != nil {
 		return qc.OutputObservation{}, err
 	}
 	output := qc.OutputObservation{
-		Containers: qcContainers(observed.Containers, brand), DurationMillis: observed.DurationMillis, Decodable: true,
+		Containers: qcContainers(observed.Containers, document.Format.Tags["major_brand"]), DurationMillis: observed.DurationMillis, DecodeStatus: qc.DecodeNotRun,
+	}
+	for _, chapter := range document.Chapters {
+		start, err := parseMillis(chapter.StartTime)
+		if err != nil {
+			return qc.OutputObservation{}, err
+		}
+		output.Chapters = append(output.Chapters, qc.Chapter{StartMillis: start, Title: chapter.Tags.Title})
 	}
 	primaryVideo := int(^uint(0) >> 1)
 	for _, stream := range observed.VideoStreams {
 		if stream.Index < primaryVideo {
 			primaryVideo = stream.Index
 			output.VideoCodec = strings.ToLower(strings.TrimSpace(stream.Codec))
+			output.VideoBitRateBPS = stream.BitRate
 			output.Width = stream.Width
 			output.Height = stream.Height
 			output.VideoDurationMillis = stream.DurationMillis
@@ -190,6 +208,12 @@ func qcContainers(containers []string, majorBrand string) []string {
 }
 
 type probeDocument struct {
+	Chapters []struct {
+		StartTime string `json:"start_time"`
+		Tags      struct {
+			Title string `json:"title"`
+		} `json:"tags"`
+	} `json:"chapters"`
 	Format struct {
 		FormatName string            `json:"format_name"`
 		Duration   string            `json:"duration"`
@@ -215,18 +239,21 @@ type probeDocument struct {
 	} `json:"streams"`
 }
 
-func (inspector *Inspector) probe(ctx context.Context, resolvedPath string) (mediaanalysis.MediaInspection, string, error) {
-	arguments := []string{"-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-i", resolvedPath}
+func (inspector *Inspector) probe(ctx context.Context, resolvedPath string, chapters bool) (probeDocument, error) {
+	arguments := []string{"-v", "error", "-print_format", "json", "-show_format", "-show_streams"}
+	if chapters {
+		arguments = append(arguments, "-show_chapters")
+	}
+	arguments = append(arguments, "-i", resolvedPath)
 	payload, err := inspector.runner.Output(ctx, inspector.executable, arguments)
 	if err != nil {
-		return mediaanalysis.MediaInspection{}, "", fmt.Errorf("%w: %w", ErrProbeFailed, err)
+		return probeDocument{}, fmt.Errorf("%w: %w", ErrProbeFailed, err)
 	}
 	var document probeDocument
 	if err := json.Unmarshal(payload, &document); err != nil {
-		return mediaanalysis.MediaInspection{}, "", fmt.Errorf("%w: %v", ErrInvalidOutput, err)
+		return probeDocument{}, fmt.Errorf("%w: %v", ErrInvalidOutput, err)
 	}
-	observed, err := document.inspection()
-	return observed, document.Format.Tags["major_brand"], err
+	return document, nil
 }
 
 func (document *probeDocument) inspection() (mediaanalysis.MediaInspection, error) {

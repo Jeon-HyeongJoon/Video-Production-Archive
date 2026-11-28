@@ -68,8 +68,9 @@ func TestMain(m *testing.M) {
 }
 
 type chunkFixtureRunner struct {
-	calls  [][]string
-	failAt int
+	calls              [][]string
+	failAt             int
+	includeDamagedText bool
 }
 
 func (runner *chunkFixtureRunner) Run(_ context.Context, _ string, arguments []string) error {
@@ -91,7 +92,10 @@ func (runner *chunkFixtureRunner) Run(_ context.Context, _ string, arguments []s
 		return errors.New("invalid chunk fixture arguments")
 	}
 	start, _ := strconv.ParseInt(value("-ot"), 10, 64)
-	payload := fmt.Sprintf(`{"result":{"language":"ko"},"transcription":[{"offsets":{"from":%d,"to":%d},"text":"청크"}]}`, start+100, start+minInt64(duration-100, 900))
+	payload := fmt.Sprintf(`{"result":{"language":"ko"},"transcription":[{"offsets":{"from":%d,"to":%d},"text":"청크"},{"offsets":{"from":%d,"to":%d},"text":"확인"}]}`, start+100, start+minInt64(duration-100, 900), start+200, start+200)
+	if runner.includeDamagedText && start == 0 {
+		payload = strings.TrimSuffix(payload, "]}") + `,{"offsets":{"from":1000,"to":1200},"text":"` + string([]byte{0xa9, 0xb4}) + `"}]}`
+	}
 	return os.WriteFile(prefix+".json", []byte(payload), 0o600)
 }
 
@@ -245,6 +249,40 @@ func TestWhisperCPPAdapterExecutesArgumentArrayAndPublishesVerifiedTranscript(t 
 		t.Fatalf("invalid transcript was published: %v", err)
 	}
 
+	t.Run("undecodable cue crossing a boundary retains its full source times", func(t *testing.T) {
+		payload := []byte(`{"result":{"language":"ko"},"transcription":[{"offsets":{"from":200,"to":400},"text":"앞"},{"offsets":{"from":4950,"to":5100},"text":"` + string([]byte{0xa9}) + `"},{"offsets":{"from":5150,"to":5300},"text":"뒤"}]}`)
+		for i, window := range []speechChunk{{LogicalEndMillis: 5000}, {LogicalStartMillis: 5000, LogicalEndMillis: 10000}} {
+			part, err := parseChunk(payload, window, 10000, false)
+			if err != nil || len(part.UndecodableText) != i {
+				t.Fatalf("window %d: %+v, %v", i, part, err)
+			}
+			if i == 1 && (part.UndecodableText[0].StartMillis != 4950 || part.UndecodableText[0].EndMillis != 5100) {
+				t.Fatal(part.UndecodableText)
+			}
+		}
+	})
+	t.Run("point timestamps belong to one window including PCM endpoints", func(t *testing.T) {
+		payload := []byte(`{"result":{"language":"ko"},"transcription":[{"offsets":{"from":-1,"to":-1},"text":"밖"},{"offsets":{"from":0,"to":0},"text":"시작"},{"offsets":{"from":500,"to":500},"text":"경계 하나"},{"offsets":{"from":500,"to":500},"text":"경계 둘"},{"offsets":{"from":1000,"to":1000},"text":"끝"},{"offsets":{"from":1001,"to":1001},"text":"밖"}]}`)
+		var joined []transcription.UnresolvedTiming
+		for _, c := range []speechChunk{{LogicalEndMillis: 500}, {LogicalStartMillis: 500, LogicalEndMillis: 1000}} {
+			part, err := parseChunk(payload, c, 1000, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			joined = append(joined, part.UnresolvedTiming...)
+		}
+		full, err := parseChunk(payload, speechChunk{LogicalEndMillis: 1000}, 1000, true)
+		want := []transcription.UnresolvedTiming{{AtMillis: 0, Text: "시작"}, {AtMillis: 500, Text: "경계 하나"}, {AtMillis: 500, Text: "경계 둘"}, {AtMillis: 1000, Text: "끝"}}
+		if err != nil || !reflect.DeepEqual(joined, want) || !reflect.DeepEqual(full.UnresolvedTiming, want) {
+			t.Fatal(joined, full, err)
+		}
+		for _, offsets := range []string{`{}`, `{"from":0}`, `{"to":0}`} {
+			invalid := []byte(fmt.Sprintf(`{"result":{"language":"ko"},"transcription":[{"offsets":%s,"text":"잘못된 시각"}]}`, offsets))
+			if _, err := parseChunk(invalid, speechChunk{LogicalEndMillis: 1000}, 1000, true); err == nil {
+				t.Fatal("missing timestamp accepted")
+			}
+		}
+	})
 	t.Run("single and chunked engines keep absolute cues within measured PCM", func(t *testing.T) {
 		for _, duration := range []int64{6278, 10000} {
 			t.Run(strconv.FormatInt(duration, 10), func(t *testing.T) {
@@ -493,7 +531,7 @@ func TestRetryReusesOnlyVerifiedChunksOfTheSameTranscription(t *testing.T) {
 				TemporaryArtifactPath: "out/T1.partial.1", TemporaryOutputPath: resolved("out/T1.partial.1"),
 				Profile: transcription.Profile{ID: "event-ko", Version: 1, ModelID: "model", Language: "ko", ThreadCount: 2},
 			}
-			runner := &chunkFixtureRunner{failAt: 2}
+			runner := &chunkFixtureRunner{failAt: 2, includeDamagedText: true}
 			engine, err := NewTranscriber("fixture", "processor-1", "W1", runner, AtomicPublisher{})
 			if err != nil {
 				t.Fatal(err)
@@ -552,7 +590,10 @@ func TestRetryReusesOnlyVerifiedChunksOfTheSameTranscription(t *testing.T) {
 			request.ArtifactPath = "out/reference.json"
 			request.PublishedOutputPath = resolved(request.ArtifactPath)
 			fresh, err := engine.Transcribe(context.Background(), request)
-			if err != nil || got.Artifact.Checksum != fresh.Artifact.Checksum || !reflect.DeepEqual(got.Content, fresh.Content) {
+			if len(got.Content.UndecodableText) != 1 || got.Content.UndecodableText[0].StartMillis != 1000 || string(got.Content.UndecodableText[0].RawJSON) != "\"\xa9\xb4\"" {
+				t.Fatal("the resumed transcript lost its encoding review evidence")
+			}
+			if err != nil || len(got.Content.UnresolvedTiming) == 0 || got.Content.UnresolvedTiming[0].AtMillis != 200 || got.Artifact.Checksum != fresh.Artifact.Checksum || !reflect.DeepEqual(got.Content, fresh.Content) {
 				t.Fatalf("retry differs from fresh result: %+v %+v %v", got.Content, fresh.Content, err)
 			}
 			offsets := func(calls [][]string) []string {

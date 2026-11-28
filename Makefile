@@ -3,6 +3,8 @@
 build:
 	mkdir -p bin
 	go build -o bin/archive-control ./cmd/archive-control
+	go build -o bin/classificationcheck ./cmd/classificationcheck
+	cp policies/classification-v4.yaml policies/classification.example.yaml bin/
 	go build -o bin/archive-media ./cmd/archive-media
 	go build -o bin/archive-archivist ./cmd/archive-archivist
 	go build -o bin/archive-codex ./cmd/archive-codex
@@ -14,6 +16,8 @@ build:
 build-windows:
 	mkdir -p bin/windows-amd64
 	GOOS=windows GOARCH=amd64 go build -o bin/windows-amd64/archive-control.exe ./cmd/archive-control
+	GOOS=windows GOARCH=amd64 go build -o bin/windows-amd64/classificationcheck.exe ./cmd/classificationcheck
+	cp policies/classification-v4.yaml policies/classification.example.yaml bin/windows-amd64/
 	GOOS=windows GOARCH=amd64 go build -o bin/windows-amd64/archive-media.exe ./cmd/archive-media
 	GOOS=windows GOARCH=amd64 go build -o bin/windows-amd64/archive-codex.exe ./cmd/archive-codex
 	GOOS=windows GOARCH=amd64 go build -o bin/windows-amd64/archivist-host.exe ./cmd/archivist-host

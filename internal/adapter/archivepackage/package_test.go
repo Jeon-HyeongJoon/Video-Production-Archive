@@ -15,7 +15,7 @@ import (
 	"videoarchive/internal/core/vocabulary"
 )
 
-// Planned contract: ARC-007
+// Compatibility of the standalone snapshot interchange format.
 func TestArchivePackageRestoresSameRecordsIdempotently(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()

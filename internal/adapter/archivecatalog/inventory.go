@@ -211,16 +211,11 @@ func (r *Reconciler) currentRow(row PackageRow) (PackageRow, error) {
 	if row.LayoutVersion != archive.PackageLayoutEventFolder {
 		return r.inspectPackage(row.ResultFolder)
 	}
-	rows, err := r.eventRows(row.ResultFolder)
+	channel, err := archivebundle.InspectEventChannel(r.root, row.ResultFolder, row.PackageID)
 	if err != nil {
 		return PackageRow{}, err
 	}
-	for _, v := range rows {
-		if v.PackageID == row.PackageID {
-			return v, nil
-		}
-	}
-	return PackageRow{}, ErrCatalogReconciliation
+	return PackageRowFrom(channel.Metadata, channel.Package)
 }
 
 // Legacy indexes contain one row per source. Compare the current revision only.

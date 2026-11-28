@@ -130,6 +130,7 @@ func (history *DecisionHistory) RecordOverride(request OverrideRequest) (Organiz
 		}
 		decision.HoldReasons = []vocabulary.OrganizationHoldReason{vocabulary.OrganizationHoldInvalidOverride}
 	}
+	decision.pinPlacement(decision.Placement)
 	history.decisions = append(history.decisions, cloneDecision(decision))
 	return cloneDecision(decision), nil
 }
@@ -200,6 +201,10 @@ func (history *DecisionHistory) Decisions() []OrganizationDecision {
 
 func cloneDecision(source OrganizationDecision) OrganizationDecision {
 	value := source
+	if source.Placement != nil {
+		p := *source.Placement
+		value.Placement = &p
+	}
 	if source.EventPreview != nil {
 		preview := *source.EventPreview
 		value.EventPreview = &preview

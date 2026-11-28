@@ -63,17 +63,19 @@ type Starter interface {
 }
 
 type StartService struct {
-	intake           *appintake.Service
-	intakeRepository IntakeRepository
-	storage          StorageResolver
-	workers          WorkerInventory
-	catalog          Catalog
-	receipts         ReceiptStore
-	jobs             JobBus
-	archiveRuns      JobBus
-	states           SnapshotLoader
-	analyzers        AnalyzerFactory
-	now              func() time.Time
+	intake                 *appintake.Service
+	intakeRepository       IntakeRepository
+	storage                StorageResolver
+	workers                WorkerInventory
+	catalog                Catalog
+	receipts               ReceiptStore
+	jobs                   JobBus
+	archiveRuns            JobBus
+	states                 SnapshotLoader
+	analyzers              AnalyzerFactory
+	preferWorkerInspection bool
+	classificationRules    *organization.ClassificationRules
+	now                    func() time.Time
 }
 
 func NewStartService(
@@ -86,16 +88,24 @@ func NewStartService(
 	archiveRuns JobBus,
 	states SnapshotLoader,
 	analyzers AnalyzerFactory,
+	preferWorkerInspection bool,
+	classificationRules *organization.ClassificationRules,
 	now func() time.Time,
 ) (*StartService, error) {
 	intake, err := appintake.NewService(intakeRepository)
 	if err != nil || storageResolver == nil || workers == nil || catalog == nil || receipts == nil || jobs == nil || archiveRuns == nil || states == nil || now == nil {
 		return nil, ErrStartRejected
 	}
+	if classificationRules == nil {
+		classificationRules, err = organization.ParseClassificationRules([]byte(organization.DefaultClassificationYAML()))
+		if err != nil {
+			return nil, err
+		}
+	}
 	return &StartService{
 		intake: intake, intakeRepository: intakeRepository, storage: storageResolver, workers: workers,
 		catalog: catalog, receipts: receipts, jobs: jobs, archiveRuns: archiveRuns, states: states, analyzers: analyzers,
-		now: now,
+		preferWorkerInspection: preferWorkerInspection, classificationRules: classificationRules, now: now,
 	}, nil
 }
 
@@ -116,6 +126,21 @@ func (service *StartService) Start(ctx context.Context, request StartRequest) (R
 	}
 	// Only boot-registered sources carry a Control-local root. A Worker observation carries stable IDs only.
 	localInspection := candidate.Root != "" && service.analyzers != nil
+	if localInspection && service.preferWorkerInspection {
+		// Full audio analysis can outlive an HTTP request. Use the durable
+		// inspection Job whenever the Worker has reported the selected inventory.
+		for _, status := range service.workers.Statuses(service.now().UTC()) {
+			if status.WorkerID == candidate.WorkerID {
+				for _, observation := range status.Metrics.StorageObservations {
+					if observation.StorageID == candidate.StorageID {
+						localInspection = false
+						break
+					}
+				}
+				break
+			}
+		}
+	}
 	if !localInspection {
 		if receipt, found, err := service.receipts.FindReceipt(ctx, request.IdempotencyKey); err != nil {
 			return Result{}, err
@@ -214,32 +239,63 @@ func (service *StartService) startLocalInspection(ctx context.Context, request S
 	if err != nil || inventory.DiscoveryRevision != request.InputRevision {
 		return Result{}, errors.Join(ErrStartRejected, err)
 	}
-	contexts := selectedContexts(inventory, folderScope)
-	if len(contexts) != len(folderScope.FolderIDs()) {
-		return Result{}, ErrStartRejected
-	}
-	if _, err := service.archiveRuns.Execute(command.Envelope{
-		CommandID: request.ArchiveRunID + ":create", CommandType: archiverun.CreateCommand,
-		Actor: request.Actor, RequestedVia: selectionRequestedVia(request.Actor), TargetID: request.ArchiveRunID, ExpectedRevision: 0,
-		IdempotencyKey: request.IdempotencyKey + ":archive-run",
-		Parameters: map[string]any{
-			"classification_policy": organization.DrivePolicyVersion, "classification_contexts": contexts,
-			"start_idempotency_key": request.IdempotencyKey,
-			"worker_id":             candidate.WorkerID, "source_storage_id": candidate.StorageID,
-			"source_volume_id": candidate.VolumeID, "source_physical_device_id": candidate.PhysicalDeviceID,
-			"archive_storage_id": archiveStorage.StorageID, "folder_discovery_revision": request.InputRevision,
-			"folder_ids": folderScope.FolderIDs(), "selected_by": request.SelectedBy,
-		},
-		Reason: "explicitly selected archive run",
-	}); err != nil {
-		return Result{}, errors.Join(ErrStartRejected, err)
+	run, _, err := service.ensureArchiveRun(request, candidate, archiveStorage.StorageID, inventory, folderScope)
+	if err != nil {
+		return Result{}, err
 	}
 	return coordinator.Execute(ctx, Request{
 		ArchiveRunID: request.ArchiveRunID, IdempotencyKey: request.IdempotencyKey, InputRevision: request.InputRevision,
-		PolicyVersion: organization.DrivePolicyVersion, Contexts: contexts, FolderScope: folderScope, Session: sessionAccess, ArchiveStorageID: archiveStorage.StorageID,
+		PolicyVersion: run.ClassificationPolicy, ClassificationRulesYAML: run.ClassificationRulesYAML,
+		Contexts: run.ClassificationContexts, FolderScope: folderScope, Session: sessionAccess, ArchiveStorageID: archiveStorage.StorageID,
 		ActorID: request.Actor.ID, StartedAt: request.StartedAt,
 		ExecutionPriority: resource.Immediate,
 	})
+}
+
+// Both inspection paths resume with the selection and rules stored on the first successful create.
+func (service *StartService) ensureArchiveRun(request StartRequest, candidate coreintake.Candidate, archiveStorageID string, inventory worker.StorageObservation, scope organization.FolderScope) (archiverun.State, bool, error) {
+	snapshot, err := service.states.Load(request.ArchiveRunID)
+	existed := err == nil
+	if errors.Is(err, command.ErrTargetNotFound) {
+		_, createErr := service.archiveRuns.Execute(command.Envelope{
+			CommandID: request.ArchiveRunID + ":create", CommandType: archiverun.CreateCommand,
+			Actor: request.Actor, RequestedVia: selectionRequestedVia(request.Actor), TargetID: request.ArchiveRunID, ExpectedRevision: 0,
+			IdempotencyKey: request.IdempotencyKey + ":archive-run",
+			Parameters: map[string]any{
+				"classification_policy":     organization.DrivePolicyVersion,
+				"classification_rules_yaml": service.classificationRules.YAML(),
+				"classification_contexts":   service.selectedContexts(candidate.VolumeID, inventory, scope),
+				"start_idempotency_key":     request.IdempotencyKey,
+				"worker_id":                 candidate.WorkerID,
+				"source_storage_id":         candidate.StorageID,
+				"source_volume_id":          candidate.VolumeID,
+				"source_physical_device_id": candidate.PhysicalDeviceID,
+				"archive_storage_id":        archiveStorageID,
+				"folder_discovery_revision": request.InputRevision,
+				"folder_ids":                scope.FolderIDs(),
+				"selected_by":               request.SelectedBy,
+			}, Reason: "explicitly selected archive run",
+		})
+		if createErr != nil && !errors.Is(createErr, command.ErrIdempotencyConflict) && !errors.Is(createErr, command.ErrRevisionConflict) {
+			return archiverun.State{}, false, errors.Join(ErrStartRejected, createErr)
+		}
+		existed = createErr != nil
+		snapshot, err = service.states.Load(request.ArchiveRunID)
+		if err != nil && createErr != nil {
+			return archiverun.State{}, false, errors.Join(createErr, err)
+		}
+	}
+	if err != nil {
+		return archiverun.State{}, false, err
+	}
+	run, err := archiverun.Decode(snapshot)
+	if err != nil {
+		return archiverun.State{}, false, err
+	}
+	if !sameRunSelection(run, request.IdempotencyKey, candidate.WorkerID, candidate.StorageID, candidate.VolumeID, candidate.PhysicalDeviceID, archiveStorageID, scope, request.SelectedBy) {
+		return archiverun.State{}, false, command.ErrIdempotencyConflict
+	}
+	return run, existed, nil
 }
 
 func BuildStaticCandidate(topology storage.Topology, workerID string, observedAt time.Time) (coreintake.Candidate, error) {

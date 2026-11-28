@@ -6,7 +6,7 @@
 import { signal, computed, batch } from "./lib.js";
 import {
   api, mutation, newID, label, stageSignal, stateSignal, humanWait, activeStates, finishedTurns, finishedSteps, formatCount,
-  setLocked,
+  setLocked, videoCount,
 } from "./core.js";
 import { transition } from "./motion.js";
 
@@ -14,6 +14,10 @@ import { transition } from "./motion.js";
 const STALE_AFTER = 3;
 export const REFRESH_MS = 5000;
 const ARCHIVE_CAPACITY_MINIMUM_RESERVE_BYTES = 64 * 1024 * 1024;
+export const loaded = {
+  folders: signal(false), drives: signal(false), work: signal(false), jobs: signal(false),
+  workers: signal(false), hosts: signal(false), sessions: signal(false),
+};
 
 export const store = {
   drives: new Map(), folders: new Map(), works: new Map(), jobs: new Map(), sessions: new Map(),
@@ -23,6 +27,7 @@ export const store = {
 };
 
 export const stale = computed(() => store.failures.value >= STALE_AFTER);
+export const mutationsLocked = computed(() => !store.ready.value || stale.value);
 
 const ACKNOWLEDGED_PROBLEMS_KEY = "archive-workspace.acknowledged-problems.v1";
 
@@ -117,7 +122,8 @@ function applyDrives(list) {
       const merged = current ? { ...item, ...current, files_deferred: item.files_deferred || current.files_deferred, videos: current.videos?.length ? current.videos : item.videos } : item;
       inventory.push(item.folder);
       kept.add(folderKey(id, item.folder));
-      put(store.folders, "f", folderKey(id, item.folder), { ...merged, inventory_role: Array.isArray(inventoryRows) ? item.source_role : null, inventory_videos: item.source_role?.role === "CAMERA_PROXY" ? item.videos : undefined, inventory_deferred: item.files_deferred });
+      put(store.folders, "f", folderKey(id, item.folder), { ...merged, inventory_role: Array.isArray(inventoryRows) ? item.source_role : null, inventory_videos: item.source_role?.role === "CAMERA_PROXY" ? item.videos : undefined, inventory_deferred: item.files_deferred,
+        inventory_video_count: Array.isArray(inventoryRows) ? item.video_count : undefined });
     }
     for (const folder of scopeFolders) {
       if (kept.has(folderKey(id, folder.folder))) continue;
@@ -144,8 +150,14 @@ function applyKeyed(map, kind, list, ids, idOf) {
 
 export const drive = (id) => store.drives.get(id)?.value || null;
 export const folderOf = (driveID, name) => store.folders.get(folderKey(driveID, name))?.value || null;
-export const workOf = (id) => store.works.get(id)?.value || null;
-export const jobOf = (id) => store.jobs.get(id)?.value || null;
+export const workOf = (id) => {
+  store.workIds.value;
+  return store.works.get(id)?.value || null;
+};
+export const jobOf = (id) => {
+  store.jobIds.value;
+  return store.jobs.get(id)?.value || null;
+};
 
 // driveView joins a drive with its folders for the counts a screen shows; it
 // changes whenever one of the folders does.
@@ -158,7 +170,11 @@ export function driveView(id) {
       const current = store.drives.get(id)?.value;
       if (!current) return null;
       const read = (name) => store.folders.get(folderKey(id, name))?.value;
-      return { ...current, folders: current.scope.map(read).filter(Boolean), inventoryFolders: current.inventory.map(read).filter(Boolean) };
+      const inventoryFolders = current.inventory.map(read).filter(Boolean).map((folder) => {
+        if (folder.inventory_video_count == null || (!folder.video_count_unknown && folder.inventory_video_count === folder.video_count)) return folder;
+        return { ...folder, video_count: folder.inventory_video_count, video_count_unknown: false };
+      });
+      return { ...current, folders: current.scope.map(read).filter(Boolean), inventoryFolders };
     });
     views.set(id, view);
   }
@@ -172,19 +188,26 @@ export const allSessions = computed(() => store.sessionIds.value.map((id) => sto
 
 // ─── Refresh ────────────────────────────────────────────────────────────────
 
-const ENDPOINTS = ["/api/v1/workers", "/api/v1/archive-intake", "/api/v1/archivist-hosts", "/api/v1/archivist-sessions", "/api/v1/jobs", "/api/v1/work"];
+const intake = "/api/v1/archive-intake";
+const projections = [
+  { path: intake, ready: loaded.drives, apply: applyDrives },
+  { path: "/api/v1/workers", ready: loaded.workers, apply: (rows) => setValue(store.workers, "workers", rows) },
+  { path: "/api/v1/jobs", ready: loaded.jobs, apply: (rows) => applyKeyed(store.jobs, "j", rows, store.jobIds, (item) => item.job_id) },
+  { path: "/api/v1/work", ready: loaded.work, apply: (rows) => applyKeyed(store.works, "w", rows, store.workIds, (item) => item.work_id) },
+  { path: "/api/v1/archivist-hosts", ready: loaded.hosts, apply: (rows) => setValue(store.hosts, "hosts", rows) },
+  { path: "/api/v1/archivist-sessions", ready: loaded.sessions, apply: (rows) => applyKeyed(store.sessions, "s", rows, store.sessionIds, (item) => item.session_id) },
+];
 const lastText = new Map();
-let refreshSequence = 0;
 
 // read returns the endpoint's data, or undefined when its text is unchanged.
 async function read(path) {
   const headers = { Accept: "application/json" };
-  if (path === "/api/v1/archive-intake") {
+  if (path === intake || path === intake + "?view=folders") {
     const tokens = Object.fromEntries([...inventoryCache].map(([id, entry]) => [id, entry.token]));
     // HTTP header values must remain ASCII even for a non-Latin drive ID.
     headers["X-Archive-Inventory"] = JSON.stringify(tokens).replace(/[^\x20-\x7e]/g, (ch) => "\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0"));
   }
-  const response = await fetch(path, { headers });
+  const response = await fetch(path, { headers, signal: AbortSignal.timeout(60_000) });
   const text = await response.text();
   if (!response.ok) {
     let code = `HTTP_${response.status}`;
@@ -200,25 +223,6 @@ async function read(path) {
 function lanesMoved(list) {
   const before = new Map(store.workIds.peek().map((id) => [id, workLane(store.works.get(id)?.peek())]));
   return list.length !== before.size || list.some((item) => before.get(item.work_id) !== workLane(item));
-}
-
-function apply(answers) {
-  const [workers, drives, hosts, sessions, jobs, work] = answers;
-  const write = () => batch(() => {
-    if (workers) setValue(store.workers, "workers", workers.data || []);
-    if (drives) applyDrives(drives.data);
-    if (hosts) setValue(store.hosts, "hosts", hosts.data || []);
-    if (sessions) applyKeyed(store.sessions, "s", sessions.data, store.sessionIds, (item) => item.session_id);
-    if (jobs) applyKeyed(store.jobs, "j", jobs.data, store.jobIds, (item) => item.job_id);
-    if (work) applyKeyed(store.works, "w", work.data, store.workIds, (item) => item.work_id);
-    for (const answer of answers) if (answer) lastText.set(answer.path, answer.text);
-    store.failures.value = 0;
-    store.refreshedAt.value = Date.now();
-    store.ready.value = true;
-  });
-  // A work that changes lane moves between the lists as one row.
-  if (store.ready.peek() && work && lanesMoved(work.data || [])) return transition("list", write);
-  write();
 }
 
 // The polling projection may replace a changed conversation subtree. Keep a
@@ -247,40 +251,94 @@ function restoreComposerFocus(saved) {
   element.setSelectionRange(saved.start, saved.end, saved.direction || "none");
 }
 
-export async function refresh() {
-  const sequence = ++refreshSequence;
-  try {
-    const answers = await Promise.all(ENDPOINTS.map(read));
-    if (sequence !== refreshSequence) return;
-    const composer = captureComposerFocus();
-    await apply(answers);
-    restoreComposerFocus(composer);
-    trackProblems();
-  } catch (error) {
-    if (sequence !== refreshSequence) return;
-    store.failures.value += 1;
+function updateHealth() {
+  store.failures.value = Math.max(...projections.map((p) => p.missed || 0));
+  if (store.ready.peek() && !store.failures.peek()) {
+    store.refreshedAt.value = Math.min(...projections.map((p) => p.updatedAt));
   }
-  setLocked(stale.peek());
+  setLocked(mutationsLocked.peek());
+}
+
+async function refreshProjection(p, request) {
+  try {
+    const answer = await read(p.path);
+    const write = () => {
+      if (p.pending !== request) return;
+      const composer = captureComposerFocus();
+      batch(() => {
+        if (answer) {
+          p.apply(answer.data || []);
+          lastText.set(p.path, answer.text);
+        }
+        p.ready.value = true;
+        if (p.path === intake) loaded.folders.value = true;
+        store.ready.value = projections.every((entry) => entry.ready.peek());
+        p.missed = 0;
+        p.updatedAt = Date.now();
+        updateHealth();
+      });
+      queueMicrotask(() => restoreComposerFocus(composer));
+    };
+    if (p.pending !== request) return;
+    if (p.ready === loaded.work && p.ready.peek() && answer && lanesMoved(answer.data || [])) await transition("list", write);
+    else write();
+  } catch {
+    if (p.pending === request) {
+      p.missed = (p.missed || 0) + 1;
+      updateHealth();
+    }
+  } finally {
+    if (p.pending === request) p.pending = null;
+  }
+}
+
+// Polls share a slow read. An explicit refresh after a command supersedes
+// older reads, including a write waiting for a view transition.
+export async function refresh(poll = false) {
+  await Promise.all(projections.map((p) => {
+    if (poll && p.pending) {
+      p.missed = Math.max(p.missed || 0, p.pending.previousMisses + Math.floor((Date.now() - p.pending.startedAt) / REFRESH_MS));
+      updateHealth();
+      return p.pending.promise;
+    }
+    const request = { startedAt: Date.now(), previousMisses: p.missed || 0 };
+    p.pending = request;
+    request.promise = refreshProjection(p, request);
+    return request.promise;
+  }));
+  if (store.ready.peek()) trackProblems();
+}
+
+async function bootstrapFolders() {
+  try {
+    const answer = await read(intake + "?view=folders");
+    if (!loaded.drives.peek() && Array.isArray(answer?.data)) batch(() => {
+      applyDrives(answer.data);
+      loaded.folders.value = true;
+    });
+  } catch { /* The regular intake projection also carries the inventory. */ }
 }
 
 export function startPolling() {
-  refresh();
+  setLocked(true);
+  bootstrapFolders();
+  refresh(true);
   setInterval(() => {
-    if (!document.hidden) refresh();
+    if (!document.hidden) refresh(true);
   }, REFRESH_MS);
   // A tab shown again asks at once instead of waiting for the next tick.
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) refresh();
+    if (!document.hidden) refresh(true);
   });
 }
 
 // ─── Drives ─────────────────────────────────────────────────────────────────
 
 const RUN_PHASE = { STAGE_ONE_RUNNING: "stage1", TRANSCRIPTION_READY: "stt", STAGE_TWO_RUNNING: "stage2", COMPLETED: "done" };
-export const PHASE_LABEL = { intake: "아직 작업 전", stage1: "영상 정리·저장 중", stt: "자막·텍스트 자동 시작 중", stage2: "자막·텍스트 만드는 중", done: "최근 작업 완료" };
+export const PHASE_LABEL = { intake: "아직 작업 전", active: "처리 중", stage1: "영상 정리·저장 중", stt: "자막·텍스트 자동 시작 중", stage2: "자막·텍스트 만드는 중", done: "최근 작업 완료" };
 // The transcription gate is a transient Control-owned continuation, not a
 // person decision.
-export const PHASE_ICON = { intake: "idle", stage1: "work", stt: "work", stage2: "work", done: "done" };
+export const PHASE_ICON = { intake: "idle", active: "work", stage1: "work", stt: "work", stage2: "work", done: "done" };
 
 export function drivePhase(current) {
   return current?.archive_run_id ? RUN_PHASE[current.archive_run_state] || "stage1" : "intake";
@@ -401,7 +459,14 @@ export function folderState(folder) {
   if (folder.step_state === "FAILED" || stages.some((stage) => stage.state === "FAILED")) return { word: "실패", signal: "fault" };
   if (folder.disposition === "HOLD" || stages.some((stage) => stage.state === "WAITING" && humanWait.has(stage.wait_reason))) return { word: "직접 확인 필요", signal: "decide" };
   if (!stages.length) return { word: "—", signal: "idle" };
-  if (stages.some((stage) => activeStates.has(stage.state) || (stage.state === "WAITING" && !humanWait.has(stage.wait_reason)))) return { word: "진행 중", signal: "work" };
+  if (stages.some((stage) => activeStates.has(stage.state))) return { word: "진행 중", signal: "work" };
+  const waits = stages.filter((stage) => stage.state === "WAITING");
+  if (waits.length) {
+    const reason = waits[0].wait_reason;
+    const sharedReason = reason && waits.every((stage) => stage.wait_reason === reason);
+    return { word: sharedReason ? `${label("wait", reason)} 대기` : "작업 자원 대기", signal: "idle", waiting: true };
+  }
+  if (folder.step_state === "PAUSED") return { word: "일시 정지", signal: "idle", waiting: true };
   if (stages.every((stage) => stage.state === "COMPLETED")) return { word: folder.archive_state ? "" : "완료", signal: "done" };
   return { word: "시작 대기", signal: "idle" };
 }
@@ -558,6 +623,7 @@ export function jobLane(job) {
   if (!job) return "";
   if (job.step_state === "FAILED") return "fault";
   if (job.step_state === "WAITING") return stageSignal({ state: "WAITING", wait_reason: job.wait_reason }) === "decide" || job.needs_human_intervention ? "decide" : "resource";
+  if (job.step_state === "PAUSED") return "paused";
   if (["RUNNING", "RESERVED", "VERIFYING"].includes(job.step_state)) return "work";
   if (finishedSteps.has(job.step_state)) return "";
   return "queue";
@@ -569,14 +635,14 @@ function failureAcknowledged(work) {
 
 export function workLane(work) {
   if (work?.replacement_work_id || failureAcknowledged(work)) return "done";
-  return { FAILED: "fault", ATTENTION: "decide", ACTIVE: "work", QUEUED: "queue", COMPLETED: "done", CANCELLED: "done" }[work?.state] || "queue";
+  return { FAILED: "fault", ATTENTION: "decide", ACTIVE: "work", QUEUED: "queue", WAITING_RESOURCE: "resource", PAUSED: "paused", COMPLETED: "done", CANCELLED: "done" }[work?.state] || "queue";
 }
 
-export const WORK_TEXT = { FAILED: "실패", ATTENTION: "직접 확인 필요", ACTIVE: "처리 중", QUEUED: "시작 대기", COMPLETED: "완료", CANCELLED: "취소됨" };
+export const WORK_TEXT = { FAILED: "실패", ATTENTION: "직접 확인 필요", ACTIVE: "처리 중", QUEUED: "시작 대기", WAITING_RESOURCE: "작업 자원 대기", PAUSED: "일시 정지", COMPLETED: "완료", CANCELLED: "취소됨" };
 
 // workDrive is the drive whose current ArchiveRun is this work, if it still is.
 export function workDrive(work) {
-  if (work?.kind !== "ARCHIVE_RUN") return null;
+  if (work?.kind !== "ARCHIVE_RUN" || !loaded.drives.value) return null;
   const current = driveView(work.source_volume_id);
   return current?.archive_run_id === work.work_id ? current : null;
 }
@@ -587,7 +653,7 @@ export function workPhase(work) {
   if (work?.state === "CANCELLED") return "done";
   const current = workDrive(work);
   if (current) return drivePhase(current);
-  return work?.state === "COMPLETED" ? "done" : work?.state === "QUEUED" ? "intake" : "stage1";
+  return work?.state === "COMPLETED" ? "done" : work?.state === "QUEUED" ? "intake" : "active";
 }
 
 export function workTitle(work) {
@@ -597,12 +663,29 @@ export function workTitle(work) {
 }
 
 const LANE_RANK = { fault: 5, decide: 4, work: 3, resource: 2, queue: 1, done: 0 };
-const LANE_KIND = { fault: "fault", decide: "decide", work: "work", resource: "work", queue: "idle", done: "done" };
+const LANE_KIND = { fault: "fault", decide: "decide", work: "work", resource: "idle", paused: "idle", queue: "idle", done: "done" };
+
+// The selected folders exist before inspection has produced folder decisions.
+// Only use the drive still anchored to this run.
+export function inspectionPending(work) {
+  if (work?.kind !== "ARCHIVE_RUN" || !["ACTIVE", "QUEUED", "WAITING_RESOURCE", "PAUSED"].includes(work.state)) return false;
+  if (work.items) return work.items.operation === "INSPECT_MEDIA";
+  const current = workDrive(work);
+  if (!current) {
+    const detail = workDetails.get(work.work_id)?.state.value.value;
+    return detail?.children?.some((child) => child.role === "INSPECTION" && !finishedSteps.has(child.job.step_state)) || false;
+  }
+  return current?.archive_run_state === "STAGE_ONE_RUNNING" && current.folders.length > 0
+    && current.folders.every((folder) => !folder.decision_id && !folder.job_id && !folder.disposition);
+}
 
 // workText is a work's state in words: an archive work names its phase.
 export function workText(work) {
   if (failureAcknowledged(work)) return "실패 확인됨";
   if (work.state === "FAILED" && work.replacement_work_id) return "실패 · 새 작업으로 넘김";
+  if (work.state === "WAITING_RESOURCE") return work.wait_reason ? `${label("wait", work.wait_reason)} 대기` : WORK_TEXT.WAITING_RESOURCE;
+  if (work.state === "PAUSED") return WORK_TEXT.PAUSED;
+  if (inspectionPending(work) && work.state === "ACTIVE") return WORK_TEXT.ACTIVE;
   if (work.kind === "JOB" || ["QUEUED", "FAILED", "ATTENTION", "CANCELLED"].includes(work.state)) return WORK_TEXT[work.state] || work.state;
   return PHASE_LABEL[workPhase(work)] || WORK_TEXT[work.state];
 }
@@ -610,7 +693,7 @@ export function workText(work) {
 export function workKind(work) {
   if (work.state === "FAILED") return "fault";
   if (work.state === "CANCELLED") return "idle";
-  if (work.kind === "ARCHIVE_RUN" && !["QUEUED", "FAILED", "ATTENTION"].includes(work.state)) return PHASE_ICON[workPhase(work)] || "idle";
+  if (work.kind === "ARCHIVE_RUN" && ["ACTIVE", "COMPLETED"].includes(work.state)) return PHASE_ICON[workPhase(work)] || "idle";
   return LANE_KIND[workLane(work)] || "idle";
 }
 
@@ -642,14 +725,18 @@ export function workFirstFolder(work) {
 }
 
 export function workScopeText(work) {
-  if (work.kind === "ARCHIVE_RUN" && work.title) {
+  if (work.kind === "ARCHIVE_RUN" && work.title && !inspectionPending(work)) {
     const drive = driveNameOf(work.source_volume_id) || work.source_storage_id || "원본";
-    return `${drive} · 영상 ${formatCount(work.video_count)}`;
+    return `${drive} · 영상 ${videoCount(work)}`;
   }
-  const count = work.folder_count || 0;
+  return fixedWorkScopeText(work);
+}
+
+export function fixedWorkScopeText(work) {
+  const count = work.folder_count || workDrive(work)?.scope.length || 0;
   const first = workFirstFolder(work);
   const folders = first ? `${first}${count > 1 ? ` 외 ${formatCount(count - 1)}개` : ""}` : `${formatCount(count)}개 폴더`;
-  return `${folders} · 영상 ${formatCount(work.video_count)}`;
+  return `${folders} · 영상 ${videoCount(work)}`;
 }
 
 // Work and Job details load once per screen visit and refresh when the
@@ -669,10 +756,10 @@ function loader(cache, path, versionOf) {
     const version = versionOf(id);
     if (entry.version !== version && !entry.pending) {
       entry.version = version;
-      entry.pending = api(path(id))
-        .then((value) => { entry.state.value = { value: value || null, error: "" }; })
-        .catch((error) => { entry.state.value = { value: entry.state.peek().value ?? null, error: error.message }; })
-        .finally(() => { entry.pending = null; });
+      entry.pending = api(path(id)).then(
+        (value) => { entry.pending = null; entry.state.value = { value: value || null, error: "" }; },
+        (error) => { entry.pending = null; entry.state.value = { value: entry.state.peek().value ?? null, error: error.message }; },
+      );
     }
     return entry.state.value;
   };
@@ -680,12 +767,12 @@ function loader(cache, path, versionOf) {
 
 export const workDetail = loader(workDetails, (id) => `/api/v1/work/${encodeURIComponent(id)}`, (id) => {
   const work = workOf(id);
-  return work ? `${work.last_event_at}@${work.child_job_count}@${work.result_count}@${work.state}@${failureAcknowledged(work)}@${work.replacement_work_id || ""}@${!!work.transcript_review_recommended}` : id;
+  return work ? `${work.last_event_at}@${work.child_job_count}@${work.result_count}@${work.state}@${work.wait_reason}@${failureAcknowledged(work)}@${work.replacement_work_id || ""}@${!!work.transcript_review_recommended}@${JSON.stringify(work.items)}` : id;
 });
 
 export const jobDetail = loader(jobDetails, (id) => `/api/v1/jobs/${encodeURIComponent(id)}`, (id) => {
   const job = jobOf(id);
-  return job ? `${job.revision}@${job.last_event_at}@${job.step_state}` : id;
+  return job ? `${job.revision}@${job.last_event_at}@${job.step_state}@${JSON.stringify(job.items)}` : id;
 });
 
 // The media of a Job is asked for only when its disclosure opens, and kept for
@@ -739,7 +826,7 @@ export function completion(jobID) {
 
 // startBlocker is the one reason an archive work cannot be requested yet.
 export function startBlocker(current, draft, selected) {
-  const worker = store.workers.peek().find((item) => item.worker_id === current.worker_id);
+  const worker = store.workers.value.find((item) => item.worker_id === current.worker_id);
   const source = (current.storage_candidates || []).find((item) => item.storage_id === current.source_storage_id);
   const archive = archiveCandidates(current).find((item) => item.storage_id === draft.archiveID);
   const { required: requiredCapacity } = archiveCapacityEstimate(selected);
@@ -791,17 +878,25 @@ export async function prepareDrive(driveID, folders = [], archiveID = "") {
   if (current?.connection_state !== "CONNECTED") return;
   setDraft({
     driveID, revision: current.folder_discovery_revision || 0, archiveID, folders: new Set(folders), error: "",
-    intakeSessionID: current.selection_session_id || newID("INTAKE"), ...freshRunIntent(),
+    intakeSessionID: current.selection_session_id || newID("INTAKE"), selectionDeferred: mutationsLocked.peek(), ...freshRunIntent(),
   });
-  if (current.selection_session_id || !current.source_volume_id || !current.candidate_revision) return;
+  if (!mutationsLocked.peek()) await bindSelection(current);
+}
+
+export async function bindSelection(current) {
+  const draft = ui.newWork.peek();
+  if (!draft || draft.driveID !== current.workspace_drive_id || mutationsLocked.peek()) return;
+  const sessionID = current.selection_session_id || draft.intakeSessionID;
+  setDraft({ intakeSessionID: sessionID, selectionDeferred: false });
+  if (isRunning(current) || current.selection_session_id || !current.source_volume_id || !current.candidate_revision) return;
   try {
     const result = await mutation("/api/v1/archive-intake-sessions", {
-      session_id: ui.newWork.peek().intakeSessionID, volume_id: current.source_volume_id, expected_candidate_revision: current.candidate_revision,
+      session_id: sessionID, volume_id: current.source_volume_id, expected_candidate_revision: current.candidate_revision,
     });
-    setDraft({ intakeSessionID: result.session_id, error: "원본 탐색 중" });
+    if (ui.newWork.peek()?.intakeSessionID === sessionID) setDraft({ intakeSessionID: result.session_id, error: "원본 탐색 중" });
     await refresh();
   } catch (error) {
-    setDraft({ error: error.message });
+    if (ui.newWork.peek()?.intakeSessionID === sessionID) setDraft({ error: error.message });
   }
 }
 

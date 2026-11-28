@@ -96,6 +96,14 @@ ffprobe Adapter는 Storage Adapter가 등록 root 안에서 해석한 실행 입
 
 Windows FFmpeg acceptance는 실제 출력에 실제 ffprobe 검증을 적용하고 게시 checksum, Profile, Worker, thread 상한, 실행시간, peak working set과 host를 테스트 증적에 기록한다. 렌더는 H.264/AAC MP4와 1920×1080 경계를, 음성 추출은 mono·16kHz·PCM WAV를 확인한다. 재실행 절차는 `deploy/windows/run-media-acceptance.ps1`이 소유한다. `RND-003`, `AUD-003`
 
+장시간 렌더 인수는 시험할 `archive-media.exe`, 읽기 전용 원본과 전용 시험 디렉터리를 지정한다. 단일 녹화는 6Mbps, 호환되는 여러 컷은 입력 순서대로 20Mbps로 합본한다. FFmpeg 도구 위치는 `--ffmpeg`, `--ffprobe`로 지정할 수 있다.
+
+```powershell
+python deploy/windows/verify-long-render.py --media C:\ArchiveTest\archive-media.exe --source E:\Recordings\long.mp4 --test-destination D:\ArchiveTest
+```
+
+합본은 컷 순서대로 `--source`를 반복하거나 한 줄에 경로 한 개를 적은 UTF-8 파일을 `--source-list`로 지정한다. 긴 경로 수백 개는 목록 파일로 전달한다. 도구는 여유 공간을 확인하고 지정한 시험 디렉터리의 새 하위 폴더에만 렌더 결과를 만든다. `acceptance.json`의 완료 여부, 단계별 종료 코드·실행 시간, 입력·출력 SHA-256, 첫·마지막 영상 프레임과 MP4 챕터를 확인한다. `qc.json`에는 전체 디코딩 결과가, `*-progress.jsonl`에는 직접 실행의 단계·위치가 남는다. Control 배정 대기는 이 경로의 측정 범위 밖이며 실제 관리 작업에서 별도로 확인한다. `QCT-006`, `RND-008`
+
 Windows Archivist acceptance는 DPAPI secret의 새 프로세스 복호화와 실제 Archivist Host·계약 CLI fixture의 강제 재시작을 한 Windows 장비에서 실행한다. 재실행 절차와 정규화된 테스트 증적은 `deploy/windows/run-archivist-acceptance.ps1`이 소유한다. 실제 Codex 또는 Claude 계정 acceptance와 fixture acceptance는 같은 결과로 간주하지 않는다. `LRH-009~011`
 
 구독 로그인 Codex는 Windows Service·SYSTEM·SSH batch logon에서 시작하지 않는다. 배포본은 같은 버전의 `codex.exe`, `codex-code-mode-host.exe`, `codex-exec-server.exe`를 고정 runtime root의 한 디렉터리에 둔다. `deploy/windows/configure-interactive-archivist.ps1`은 이 실행 번들을 확인하고 현재 console 사용자의 SID와 0이 아닌 Session에서 Archivist Host를 실행하는 대화형 예약 작업을 등록한다. 작업은 로그인 trigger와 1분 복구 trigger를 함께 가져 process 중단 뒤 자동으로 다시 시작한다. Host 기동은 Codex 로그인 유무에 막히지 않고, `archive-codex`가 local-codex Turn마다 같은 사용자 문맥의 로그인을 검사해 없으면 그 Turn만 `CODEX_LOGIN_REQUIRED`로 끝낸다. Control의 Turn은 이 Host에 전달되고 Host가 구조화 stdio로 `codex app-server`를 새로 열므로 Windows Terminal 화면이나 ANSI 출력을 중계하지 않는다. 사용자가 로그아웃하면 Host는 offline이 되고 Worker 작업은 계속되며 다음 로그인 뒤 예약 작업이 Host를 다시 시작한다. `LRH-020`, `LRH-022`
@@ -184,6 +192,8 @@ Tailscale 같은 overlay network를 사용할 때도 전체 CGNAT 대역을 허�
 ```
 
 ## 8. 종료와 재시작
+
+Control 시작 설정의 `classification_rules_file`은 설치별 영상 분류 YAML 경로다. 생략하면 내장 v4를 사용한다. 명시한 파일의 읽기 또는 검증에 실패하면 시작 오류를 반환한다. 허용 범위를 벗어난 값에는 파일 경로, 해당 YAML 키, 입력값과 허용 조건을 표시한다. 설정을 바꾸고 재시작하면 이후 접수분에 적용한다. `CFG-017`, `ORG-033`. [분류 파일 편집과 검증](17-source-classification-policy.md#운영자가-분류-규칙을-수정하는-방법)
 
 Control 종료:
 

@@ -21,6 +21,7 @@ func TestPublisherWritesHumanReadableUTF8TextFromOrderedTranscriptSegments(t *te
 	defer root.Close()
 	now := time.Date(2026, 10, 31, 11, 0, 0, 0, time.UTC)
 	transcript := fixtureTranscript(t, now)
+	transcript.Content.UnresolvedTiming = []transcription.UnresolvedTiming{{AtMillis: 2300, Text: "미확정 문장"}}
 	publisher, err := NewPublisher(root, "WORKER-1", func() time.Time { return now })
 	if err != nil {
 		t.Fatal(err)
@@ -33,7 +34,7 @@ func TestPublisherWritesHumanReadableUTF8TextFromOrderedTranscriptSegments(t *te
 		t.Fatal(err)
 	}
 	payload, err := os.ReadFile(filepath.Join(directory, "staging", "transcript.txt"))
-	if err != nil || string(payload) != "[00:00:00.000 --> 00:00:01.000] 첫 문장\n[01:01:01.250 --> 01:01:03.000] 둘째 문장\n" || artifact.Path != "staging/transcript.txt" ||
+	if err != nil || string(payload) != "[00:00:00.000 --> 00:00:01.000] 첫 문장\n[01:01:01.250 --> 01:01:03.000] 둘째 문장\n[표시 구간 미확정 · 00:00:02.300] 미확정 문장\n" || artifact.Path != "staging/transcript.txt" ||
 		artifact.Origin.InputArtifactIDs[0] != transcript.Artifact.ID {
 		t.Fatalf("human-readable transcript text is invalid: payload=%q artifact=%+v err=%v", payload, artifact, err)
 	}

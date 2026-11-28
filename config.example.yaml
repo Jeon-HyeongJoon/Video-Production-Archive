@@ -1,5 +1,10 @@
 schema_version: 1
 
+# 기본 classification-v4.yaml을 이 설정 파일 옆에 my-classification.yaml로 복사합니다.
+# 규칙을 수정한 뒤 다음 줄의 #을 지우면 Control 재시작 후 새 작업에 적용됩니다.
+# 생략하면 내장 v4를 사용합니다. 작성 예제는 classification.example.yaml에 있습니다.
+# classification_rules_file: my-classification.yaml
+
 database:
   path: data/control.db
 

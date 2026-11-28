@@ -61,7 +61,7 @@ func TestWindowsRecordingCompletesRenderingTranscriptionAndOrganization(t *testi
 	sourcePath := filepath.Join(sourceFolder, "event-master.mov")
 	fixture := exec.Command(
 		ffmpegExecutable, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-		"-f", "lavfi", "-i", "testsrc=size=640x360:rate=30", "-i", koreanAudio, "-t", "8",
+		"-f", "lavfi", "-i", "testsrc=size=640x360:rate=30", "-i", koreanAudio, "-af", "adelay=4000:all=1", "-t", "12",
 		"-c:v", "mpeg4", "-q:v", "3", "-c:a", "pcm_s16le", "-shortest", sourcePath,
 	)
 	if output, err := fixture.CombinedOutput(); err != nil {
@@ -337,7 +337,8 @@ worker:
 		Content          struct {
 			Language string `json:"language"`
 			Segments []struct {
-				Text string `json:"text"`
+				StartMillis int64  `json:"start_millis"`
+				Text        string `json:"text"`
 			} `json:"segments"`
 		} `json:"content"`
 	}
@@ -345,6 +346,11 @@ worker:
 		transcript.Content.Language != "ko" || len(transcript.Content.Segments) == 0 ||
 		strings.TrimSpace(transcript.Content.Segments[0].Text) == "" {
 		t.Fatalf("Windows recording Transcript is incomplete: %s", transcriptPayload)
+	}
+	// A boundary window may begin just before speech. Subtitle time remains
+	// relative to the published video after excluding its silent opening.
+	if transcript.Content.Segments[0].StartMillis < 3000 {
+		t.Fatalf("transcript starts in the silent opening: %s", transcriptPayload)
 	}
 	subtitlePayload, err := workingCapability.ReadFile(outputPaths["subtitle"][0])
 	if err != nil || !strings.Contains(string(subtitlePayload), " --> ") {
@@ -361,7 +367,7 @@ worker:
 		}
 	}
 	var initial, bundle archivebundle.Metadata
-	if err := json.Unmarshal(captured("organize"), &initial); err != nil || initial.Revision != 1 || initial.PackageID == "" || initial.VideoPath == "" ||
+	if err := json.Unmarshal(captured("organize"), &initial); err != nil || initial.LayoutVersion != archive.PackageLayoutEventFolder || initial.Revision != 1 || initial.PackageID == "" || initial.VideoPath == "" ||
 		initial.TranscriptPath != "" || initial.TranscriptTextPath != "" || initial.SubtitlePath != "" {
 		t.Fatalf("initial package metadata: %+v err=%v", initial, err)
 	}

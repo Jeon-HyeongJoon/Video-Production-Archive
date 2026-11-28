@@ -5,14 +5,15 @@
 // list, work that needs a person below, and finished work folded at the end.
 
 import { html, useEffect, useState, useComputed, batch } from "../lib.js";
-import { label, formatCount, formatBytes, itemProgressText, shortTime, dayTime, mutation, newID } from "../core.js";
+import { label, stageSignal, formatCount, videoCount, formatBytes, itemProgressText, shortTime, dayTime, mutation, newID } from "../core.js";
 import {
-  ui, store, stale, refresh, allWork, allDrives, workLane, workTitle, workScopeText, workText, workKind, workIssues, workDrive, workDetail,
-  jobDetail, jobOf, driveView, folderKey, folderState, folderProblem, folderProgress, driveName, isRunning, archiveCandidates,
-  folderDiscoveryReady, folderDiscoveryText, startBlocker, archiveCapacityEstimate, openNewWork, prepareDrive, syncDraft, setDraft, resetRunIntent,
+  ui, store, mutationsLocked, refresh, allWork, allDrives, workLane, workTitle, workScopeText, workText, workKind, workIssues, workDrive, workDetail, inspectionPending,
+  jobDetail, jobLane, jobOf, driveView, folderKey, folderState, folderProblem, folderProgress, driveName, isRunning, archiveCandidates,
+  folderDiscoveryReady, folderDiscoveryText, startBlocker, archiveCapacityEstimate, openNewWork, prepareDrive, bindSelection, syncDraft, setDraft, resetRunIntent,
 } from "../store.js";
 import { route, go, shared } from "../router.js";
 import { StatusIcon, Glyph, GLYPH, Chevron, Swap, Meter, Fold, IssueTags, Empty, Skeleton, useLinger, cssName } from "../ui.js";
+import { laneText } from "./job.js";
 
 const LANES = [
   ["work", "active-jobs", "진행 중", "진행 중인 작업 없음"],
@@ -20,7 +21,7 @@ const LANES = [
   ["attention", "attention-jobs", "직접 확인할 항목", "직접 확인할 작업 없음"],
   ["done", "completed-jobs", "완료된 작업", "완료된 작업 없음"],
 ];
-const IN_LANE = { work: ["work"], queue: ["queue"], attention: ["fault", "decide"], done: ["done"] };
+const IN_LANE = { work: ["work"], queue: ["queue", "resource", "paused"], attention: ["fault", "decide"], done: ["done"] };
 const TEMPLATES = [["occasion-recording", "행사 기록"], ["vj-compilation", "VJ 모음"], ["final-edit", "최종 편집"], ["large-file-intake", "대용량 입고"]];
 const CHILDREN_SHOWN = 60;
 
@@ -31,7 +32,7 @@ const laneItems = (lane) => {
 };
 
 export function JobsScreen() {
-  const idle = store.ready.value && !allWork.value.some((item) => ["work", "queue"].includes(workLane(item)));
+  const idle = !allWork.value.some((item) => ["work", ...IN_LANE.queue].includes(workLane(item)));
   const lanes = idle ? LANES.slice(2) : LANES;
   return [
     html`<div key="head" class="page-head">
@@ -56,6 +57,7 @@ export function NewWorkScreen() {
 
 function Lane({ lane, id, title, empty, compact }) {
   const items = laneItems(lane);
+  if (lane === "queue" && items.some((item) => ["WAITING_RESOURCE", "PAUSED"].includes(item.state))) title = "대기·일시 정지";
   if (lane === "done" && items.some((work) => work.state !== "COMPLETED")) title = "작업 이력";
   const foldable = lane === "attention" || lane === "done";
   const open = foldable ? ui.lanes.value[lane] : true;
@@ -89,6 +91,10 @@ function WorkBlock({ work, meter, compact }) {
   const issues = run ? workIssues(work) : {};
   const scope = run ? workScopeText(work) : "";
   const shortScope = work.title ? scope : scope.split("/").pop();
+  const progress = itemProgressText(work.items);
+  const inspection = inspectionPending(work);
+  const information = [meter && work.effective_jobs > 0 && `하위 작업 ${work.completed_jobs || 0}/${work.effective_jobs}개 완료`,
+    (meter || inspection) && progress, inspection && !progress && "원본 확인 · 진행 보고 대기"].filter(Boolean).join(" · ");
   const pct = Math.round((work.progress || 0) * 100);
   return html`<div class="work-block vt" style=${`--vtn:work-${cssName(work.work_id)}`} data-work-id=${work.work_id}>
     <button type="button" class=${`job-row work-row${compact ? " idle-row" : ""}`} aria-expanded=${open ? "true" : "false"} data-work-id=${work.work_id} data-kind=${work.kind} data-lane=${workLane(work)}
@@ -97,7 +103,7 @@ function WorkBlock({ work, meter, compact }) {
         <b class=${isShared ? "shared" : null}>${workTitle(work)}</b>
         <small class="work-scope">${run ? (compact ? shortScope : scope) : `템플릿 작업 · ${label("template", job?.template_name)}`} ${(!compact || open) && html`<i class="faint-id">${work.work_id}</i>`}</small>
         ${work.transcript_review_recommended && html`<small>자막·텍스트 확인 권장</small>`}
-        ${meter && (work.items || work.effective_jobs) ? html`<small class="item-progress">${[work.effective_jobs && `하위 작업 ${work.completed_jobs || 0}/${work.effective_jobs}개 완료`, itemProgressText(work.items)].filter(Boolean).join(" · ")}</small>` : null}
+        ${information && html`<small class="item-progress">${information}</small>`}
       </span>
       <span class="state"><${StatusIcon} kind=${workKind(work)} /><${Swap} cls="job-state" text=${compact && workLane(work) === "fault" && issues.fault > 1 ? `실패 · ${issues.fault} 폴더` : workText(work)} />${run ? html`<${IssueTags} fault=${compact && work.state === "FAILED" ? 0 : issues.fault} decide=${issues.decide} cls="row-issue" />` : null}</span>
       <span class="job-progress">${meter ? html`<${Meter} value=${work.progress || 0} label=${`진행 ${pct}%`} />` : null}</span>
@@ -128,11 +134,11 @@ function WorkFolders({ work, href }) {
     if (state.signal === "fault") failed += 1;
     else if (state.signal === "decide") attention += 1;
     else if (state.signal === "work") running += 1;
-    else if (state.word === "시작 대기") queued += 1;
+    else if (state.waiting || state.word === "시작 대기") queued += 1;
     else if (state.signal === "done") done += 1;
   }
   const moved = newer && names ? names.filter((name) => newer.has(name)).length : 0;
-  const counts = current ? `폴더 ${formatCount(total)} · 진행 ${running} · 대기 ${formatCount(queued)} · 끝남 ${formatCount(done)}${failed ? ` · 실패 ${formatCount(failed)}` : ""}${attention ? ` · 직접 확인 ${formatCount(attention)}` : ""}` : `폴더 ${formatCount(total)} · 영상 ${formatCount(work.video_count)}`;
+  const counts = current && !inspectionPending(work) ? `폴더 ${formatCount(total)} · 진행 ${running} · 대기 ${formatCount(queued)} · 끝남 ${formatCount(done)}${failed ? ` · 실패 ${formatCount(failed)}` : ""}${attention ? ` · 직접 확인 ${formatCount(attention)}` : ""}` : `폴더 ${formatCount(total)} · 영상 ${videoCount(work)}`;
   return html`<div class="work-children">
     <div class="children-head">
       <span>${counts}${moved ? ` · 새 작업으로 넘김 ${moved}` : ""}</span>
@@ -164,13 +170,13 @@ function ChildFolder({ work, current, name, job, movedTo }) {
       <b>${name}</b>
       <span class="state"><${StatusIcon} kind=${signal} /><${Swap} text=${word} /></span>
       <span>${state.signal === "work" && !problem ? html`<${Meter} value=${folderProgress(folder)} label="진행" />` : null}</span>
-      <span class="job-time">${formatCount(folder.video_count)} 영상</span>
+      <span class="job-time">${folder.video_count_unknown ? "영상 수 미확정" : `${videoCount(folder)} 영상`}</span>
     </a>`;
   }
-  const lane = job ? workLane({ state: { COMPLETED: "COMPLETED", CANCELLED: "CANCELLED", FAILED: "FAILED", RUNNING: "ACTIVE" }[job.step_state] || "QUEUED" }) : "";
+  const lane = jobLane(job) || "done";
   return html`<a class="child-row" href=${job ? `#/jobs/${encodeURIComponent(job.job_id)}` : `#/runs/${encodeURIComponent(work.work_id)}`} data-folder-id=${name} data-job-id=${job?.job_id || null}>
     <b>${name}</b>
-    <span class="state">${job ? html`<${StatusIcon} kind=${{ done: "done", fault: "fault", work: "work" }[lane] || "idle"} />${label("step", job.step_state)}` : html`<span class="muted">고정 범위</span>`}</span>
+    <span class="state">${job ? html`<${StatusIcon} kind=${{ done: "done", fault: "fault", work: "work", decide: "decide" }[lane] || "idle"} />${laneText(job)}` : html`<span class="muted">고정 범위</span>`}</span>
     <span></span>
     <span class="job-time">${job ? dayTime(job.last_event_at) : ""}</span>
   </a>`;
@@ -183,7 +189,7 @@ function TemplateSteps({ work, href }) {
     <div class="children-head"><span>처리 과정 ${steps ? steps.length : "—"}</span><a class="text-btn" href=${href} data-shared="row">작업 보기<${Glyph} d=${GLYPH.next} /></a></div>
     ${steps ? html`<ol class="child-steps">
       ${steps.map((step) => {
-        const kind = step.state === "COMPLETED" ? "done" : step.state === "FAILED" ? "fault" : step.state === "WAITING" && ["INPUT", "APPROVAL", "DEVICE"].includes(step.wait_reason) ? "decide" : ["RUNNING", "RESERVED", "VERIFYING"].includes(step.state) ? "work" : "idle";
+        const kind = stageSignal(step);
         return html`<li class="stage-row" key=${step.id}><${StatusIcon} kind=${kind} /><b>${label("stage", step.id)}</b><span class="muted">${step.state === "WAITING" && step.wait_reason ? `${label("wait", step.wait_reason)} 대기` : label("step", step.state)} · ${Math.round((step.progress || 0) * 100)}%</span></li>`;
       })}
     </ol>` : html`<${Skeleton} n=${2} cls="skel-child" />`}
@@ -232,7 +238,7 @@ function TemplateForm({ draft }) {
     <div class="new-work-foot">
       ${draft.error ? html`<span class="summary" id="new-job-status" role="status">${draft.error}</span>` : null}
       <button type="button" class="btn" disabled=${draft.pending} onClick=${() => { ui.newWork.value = null; go("#/jobs"); }}>취소</button>
-      <button type="submit" class="btn primary" id="new-job-submit" data-action="create" disabled=${!ready || stale.value}>${draft.pending ? "추가 중…" : "작업 추가"}</button>
+      <button type="submit" class="btn primary" id="new-job-submit" data-action="create" disabled=${!ready || mutationsLocked.value}>${draft.pending ? "추가 중…" : "작업 추가"}</button>
     </div>
   </form>`;
 }
@@ -240,7 +246,12 @@ function TemplateForm({ draft }) {
 function ArchiveScope({ draft }) {
   const available = allDrives.value.filter((item) => item.connection_state === "CONNECTED" && !isRunning(item));
   const current = draft.driveID ? driveView(draft.driveID) : null;
-  useEffect(() => { if (current) syncDraft(current, ui.newWork.peek()); }, [current, draft]);
+  const locked = mutationsLocked.value;
+  useEffect(() => {
+    if (!current || !ui.newWork.peek()) return;
+    const next = syncDraft(current, ui.newWork.peek());
+    if (next.selectionDeferred && !locked) bindSelection(current);
+  }, [current, draft, locked]);
   const chooseDrive = (id) => { setDraft({ error: "" }); prepareDrive(id); };
   const drives = html`<div class="chooser-col" id="prep-drives" aria-label="가져올 드라이브">
     <div class="chooser-head"><span>가져올 드라이브</span><span class="chooser-value">${current ? driveName(current) : "선택 없음"}</span></div>
@@ -279,7 +290,7 @@ function ArchiveScope({ draft }) {
         folder_ids: [...picked].sort(),
       });
       ui.newWork.value = null;
-      await refresh();
+      refresh();
       go(`#/runs/${encodeURIComponent(result.archive_run_id)}`);
     } catch (error) {
       setDraft({ starting: false, error: error.message });
@@ -315,11 +326,19 @@ function ArchiveScope({ draft }) {
       <span class="summary num" id="selection-summary">${selected.length} 폴더 · ${formatCount(videos)} 영상 · ${formatBytes(bytes)}</span>
       <span class="start-reason" id="start-reason">${draft.error || blocker}</span>
       <button type="button" class="btn" disabled=${draft.starting} onClick=${() => { ui.newWork.value = null; go("#/jobs"); }}>취소</button>
-      <button type="button" class="btn primary" id="start-archive-run" data-action="create" disabled=${Boolean(blocker) || draft.starting || stale.value} onClick=${start}>${draft.starting ? "추가 중…" : "작업 추가"}</button>
+      <button type="button" class="btn primary" id="start-archive-run" data-action="create" disabled=${Boolean(blocker) || draft.starting || mutationsLocked.value} onClick=${start}>${draft.starting ? "추가 중…" : "작업 추가"}</button>
     </div>`;
 }
 
-function ResultDirectory({ directory, video }) {
+function ResultDirectory({ directory, video, occasion }) {
+  if (occasion) {
+    const stem = video.replace(/\.mp4$/, "");
+    return html`<li class="result-directory"><b>${directory}/</b>
+      <ul class="path-tree"><li><code>${video}</code></li>
+        <li class="sidecars">${stem}.json · event.json</li>
+        <li class="sidecars">${stem}.srt <small>자막 생성 후</small></li>
+      </ul></li>`;
+  }
   return html`<li class="result-directory"><b>${directory}/</b>
     <ul class="path-tree"><li><code>${video}</code></li>
       <li class="sidecars">video-info.csv · .archive-package.json</li>
@@ -332,7 +351,7 @@ function FolderPreview({ folder, drive, separate }) {
   const [result, setResult] = useState(null);
   const [limit, setLimit] = useState(3);
   const [retry, setRetry] = useState(0);
-  const individual = separate && preview?.maximum_result_count > 1;
+  const individual = (separate || preview?.minimum_result_count > 1) && preview?.maximum_result_count > 1;
   const query = new URLSearchParams({ folder: folder.folder, scope: "inventory", layout: "individual",
     revision: drive.folder_discovery_revision, run: drive.archive_run_id || "" });
   const url = individual ? `/api/v1/archive-intake/${encodeURIComponent(drive.workspace_drive_id)}/files?${query}` : "";
@@ -359,7 +378,7 @@ function FolderPreview({ folder, drive, separate }) {
   const entries = loaded?.files?.length ? loaded.files : [first];
   return html`<div class="expected-result-row" data-folder-id=${folder.folder}>
     <small class="expected-source">원본 · ${folder.folder}</small>
-    <ul class="path-tree">${entries.slice(0, limit).map((entry, i) => html`<${ResultDirectory} key=${i} ...${entry} />`)}</ul>
+    <ul class="path-tree">${entries.slice(0, limit).map((entry, i) => html`<${ResultDirectory} key=${i} ...${entry} occasion=${Boolean(folder.event_preview)} />`)}</ul>
     ${entries.length > limit && html`<button type="button" class="text-btn" onClick=${() => setLimit(limit + 20)}>결과 폴더 더 보기 · ${formatCount(entries.length - limit)}개</button>`}
     ${individual && !loaded && html`<small>개별 폴더 조회 중</small>`}
     ${individual && loaded?.error && html`<button type="button" class="text-btn" onClick=${() => setRetry(retry + 1)}>개별 경로 다시 조회</button>`}
@@ -382,12 +401,12 @@ function ExpectedResults({ selected, archive, drive }) {
       ${[["combined", "합본일 때"], ["individual", "개별 영상일 때"]].map(([value, text]) => html`<button type="button" class="btn" key=${value} aria-pressed=${separate === (value === "individual")} onClick=${() => setMode(value)}>${text}</button>`)}
     </div>`}
     <div class="preview-root"><b>${archive?.label || archive?.storage_id || "저장 위치 선택 전"}/</b>
-      ${plans.length > 0 && html`<small>${minimum === maximum ? formatCount(minimum) : `${formatCount(minimum)}~${formatCount(maximum)}`}개 결과 폴더</small>`}</div>
+      ${plans.length > 0 && html`<small>${minimum === maximum ? formatCount(minimum) : `${formatCount(minimum)}~${formatCount(maximum)}`}개 ${selected.some(f => f.event_preview) ? "결과 영상" : "결과 폴더"}</small>`}</div>
     <div class="expected-result-list">${selected.slice(0, limit).map(folder => html`<${FolderPreview} key=${folder.folder} folder=${folder} drive=${drive} separate=${separate} />`)}
       ${selected.length > limit && html`<button type="button" class="text-btn" onClick=${() => setLimit(limit + 12)}>선택한 원본 더 보기 · ${formatCount(selected.length - limit)}개</button>`}
       <div class="catalog-node"><code>archive-catalog.csv</code> <small>목적지 전체 목록</small></div>
     </div>
-    <small class="preview-note">XXXXXXXXXXXX · 보관 시 확정되는 식별자</small>
+    ${selected.some(f => !f.event_preview) && html`<small class="preview-note">XXXXXXXXXXXX · 보관 시 확정되는 식별자</small>`}
     ${archive && html`<div class="expected-capacity num">
       <span>예상 ${formatBytes(estimated)}</span><span>안전 여유 ${formatBytes(reserve)}</span><span>필요 ${formatBytes(required)}</span><span>현재 여유 ${formatBytes(archive.free_bytes)}</span>
     </div>`}

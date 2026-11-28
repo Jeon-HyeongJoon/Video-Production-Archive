@@ -18,6 +18,7 @@ import (
 	"videoarchive/internal/core/command"
 	"videoarchive/internal/core/execution"
 	"videoarchive/internal/core/job"
+	"videoarchive/internal/core/mediaanalysis"
 	"videoarchive/internal/core/organization"
 	"videoarchive/internal/core/pipeline"
 	"videoarchive/internal/core/transcription"
@@ -41,12 +42,14 @@ const (
 type State string
 
 const (
-	StateFailed    State = "FAILED"
-	StateAttention State = "ATTENTION"
-	StateActive    State = "ACTIVE"
-	StateQueued    State = "QUEUED"
-	StateCompleted State = "COMPLETED"
-	StateCancelled State = "CANCELLED"
+	StateFailed          State = "FAILED"
+	StateAttention       State = "ATTENTION"
+	StateActive          State = "ACTIVE"
+	StateQueued          State = "QUEUED"
+	StateWaitingResource State = "WAITING_RESOURCE"
+	StatePaused          State = "PAUSED"
+	StateCompleted       State = "COMPLETED"
+	StateCancelled       State = "CANCELLED"
 )
 
 type ChildRole string
@@ -58,27 +61,29 @@ const (
 )
 
 type Summary struct {
-	TranscriptReview bool
-	Items            *archiveworkspace.ItemProgress
-	CompletedJobs    int
-	EffectiveJobs    int
-	WorkID           string
-	Revision         uint64
-	Kind             Kind
-	State            State
-	CreatedAt        time.Time
-	LastEventAt      time.Time
-	WorkerID         string
-	SourceVolumeID   string
-	SourceStorageID  string
-	ArchiveStorageID string
-	FolderCount      int
-	VideoCount       int
-	HoldCount        int
-	ResultCount      int
-	ChildJobCount    int
-	Progress         float64
-	Title            string
+	TranscriptReview  bool
+	Items             *archiveworkspace.ItemProgress
+	CompletedJobs     int
+	EffectiveJobs     int
+	WorkID            string
+	Revision          uint64
+	Kind              Kind
+	State             State
+	WaitReason        vocabulary.WaitReason
+	CreatedAt         time.Time
+	LastEventAt       time.Time
+	WorkerID          string
+	SourceVolumeID    string
+	SourceStorageID   string
+	ArchiveStorageID  string
+	FolderCount       int
+	VideoCount        int
+	VideoCountUnknown bool
+	HoldCount         int
+	ResultCount       int
+	ChildJobCount     int
+	Progress          float64
+	Title             string
 	// ReplacementWorkID is the next ArchiveRun that took over every failed
 	// folder of this run. The failed outcome remains historical truth, while
 	// this reference says there is no longer an unresolved handoff action.
@@ -119,6 +124,8 @@ type View struct {
 // VideoInfo is the persisted, observed source-video information for one Job.
 // It deliberately contains no Storage root or mount path.
 type VideoInfo struct {
+	SpeechAssessment     *mediaanalysis.SpeechAssessment
+	InspectionID         string
 	OriginalAssetID      string
 	OriginalName         string
 	RelativePath         string
@@ -143,6 +150,23 @@ type VideoInfo struct {
 	AudioChannels        int
 	AudioChannelLayout   string
 	ProfileReference     string
+}
+
+// SpeechEvidence is the compact source assessment shown in the job and MCP.
+// The full intervals stay with the inspection and published source metadata.
+type SpeechEvidence struct {
+	mediaanalysis.SpeechAssessment
+	SpeechRangeCount int `json:"speech_range_count"`
+}
+
+func (v VideoInfo) SpeechEvidence() *SpeechEvidence {
+	if v.SpeechAssessment == nil {
+		return nil
+	}
+	s := *v.SpeechAssessment
+	count := len(s.SpeechRanges)
+	s.SpeechRanges = nil
+	return &SpeechEvidence{SpeechAssessment: s, SpeechRangeCount: count}
 }
 
 type SnapshotReader interface {
@@ -296,6 +320,7 @@ func mediaFromJob(state job.State) []VideoInfo {
 			name = path.Base(input.RelativePath)
 		}
 		result = append(result, VideoInfo{
+			SpeechAssessment: input.SpeechAssessment, InspectionID: input.InspectionID,
 			OriginalAssetID: input.OriginalAssetID, OriginalName: name, RelativePath: input.RelativePath,
 			Checksum: input.Checksum, SourceCreatedAt: input.SourceCreatedAt, DurationMillis: input.DurationMillis,
 			SizeBytes: input.SourceSizeBytes, Container: input.SourceContainer, BitRateBPS: input.SourceBitRateBPS,
@@ -324,6 +349,7 @@ func mediaFromClassificationAssets(assets []archiveintakeworkspace.Classificatio
 		}
 		seen[identity] = true
 		info := VideoInfo{
+			SpeechAssessment: asset.SpeechAssessment, InspectionID: asset.InspectionID,
 			OriginalAssetID: asset.OriginalAssetID, OriginalName: path.Base(asset.RelativePath), RelativePath: asset.RelativePath,
 			Checksum: asset.Checksum, DurationMillis: asset.DurationMillis, SizeBytes: asset.SizeBytes,
 			Container: strings.Join(asset.Containers, ","), BitRateBPS: asset.BitRate,
@@ -363,6 +389,16 @@ func enrichVideoInfo(media, observed []VideoInfo) []VideoInfo {
 		}
 		if !found {
 			continue
+		}
+		// Attribute a speech observation only to the exact inspected source.
+		// The job's own pinned evidence also survives a later rescan.
+		if (item.SpeechAssessment != nil || match.SpeechAssessment != nil) &&
+			(match.OriginalAssetID != item.OriginalAssetID || match.Checksum != item.Checksum ||
+				(item.InspectionID != "" && match.InspectionID != item.InspectionID)) {
+			continue
+		}
+		if item.SpeechAssessment != nil {
+			match.SpeechAssessment, match.InspectionID = item.SpeechAssessment, item.InspectionID
 		}
 		if !item.SourceCreatedAt.IsZero() {
 			match.SourceCreatedAt = item.SourceCreatedAt
@@ -729,18 +765,21 @@ func summarizeRun(run archiverun.State, children []ChildJob, drive archiveintake
 		ArchiveStorageID: run.ArchiveStorageID, FolderCount: len(run.FolderIDs), ChildJobCount: len(children),
 		ResultCount: len(completed),
 	}
-	measureChildren(&summary, effectiveChildren)
 	if current {
 		summary.HoldCount = drive.HoldCount
+		summary.VideoCountUnknown = drive.FileCountUnknown
 		for _, folder := range drive.Folders {
 			summary.VideoCount += folder.VideoCount
 		}
 	} else {
+		summary.VideoCountUnknown = len(completed) == 0
 		for _, item := range completed {
 			summary.VideoCount += item.SourceVideoCount
 		}
 	}
+	measureChildren(&summary, effectiveChildren)
 	summary.State = summarizeState(effectiveChildren, drive, current)
+	summary.WaitReason = workWaitReason(summary.State, effectiveChildren)
 	return summary
 }
 
@@ -764,11 +803,13 @@ func summarizeProjectedRun(runID string, drive archiveintakeworkspace.DriveView,
 	if len(folders) == summary.FolderCount {
 		summary.Title = organization.SelectedEventTitle(folders)
 	}
-	measureChildren(&summary, effectiveChildren)
+	summary.VideoCountUnknown = drive.FileCountUnknown
 	for _, folder := range drive.Folders {
 		summary.VideoCount += folder.VideoCount
 	}
+	measureChildren(&summary, effectiveChildren)
 	summary.State = summarizeState(effectiveChildren, drive, true)
+	summary.WaitReason = workWaitReason(summary.State, effectiveChildren)
 	return summary
 }
 
@@ -777,6 +818,9 @@ func measureChildren(summary *Summary, children []ChildJob) {
 	active := 0
 	for _, child := range children {
 		j := child.Job
+		if summary.VideoCountUnknown && child.Role == ChildInspection && j.Items != nil && j.Items.Operation == execution.OperationInspectMedia {
+			summary.VideoCount, summary.VideoCountUnknown = j.Items.Total, false
+		}
 		summary.Progress += j.Progress
 		if j.LastEventAt.After(summary.LastEventAt) {
 			summary.LastEventAt = j.LastEventAt
@@ -789,7 +833,9 @@ func measureChildren(summary *Summary, children []ChildJob) {
 			summary.Items = j.Items
 		}
 	}
-	if active != 1 {
+	if active == 0 && len(children) == 1 && children[0].Role == ChildInspection && children[0].Job.StepState == workflow.Completed {
+		summary.Items = children[0].Job.Items
+	} else if active != 1 {
 		summary.Items = nil
 	}
 	if len(children) > 0 {
@@ -798,10 +844,31 @@ func measureChildren(summary *Summary, children []ChildJob) {
 }
 
 func StandaloneSummary(job archiveworkspace.JobSummary) Summary {
+	state := stateFromJob(job)
 	return Summary{
-		Items: job.Items, WorkID: job.JobID, Revision: job.Revision, Kind: StandaloneJob, State: stateFromJob(job), CreatedAt: job.LastEventAt,
+		WaitReason: workWaitReason(state, []ChildJob{{Job: job}}),
+		Items:      job.Items, WorkID: job.JobID, Revision: job.Revision, Kind: StandaloneJob, State: state, CreatedAt: job.LastEventAt,
 		LastEventAt: job.LastEventAt, WorkerID: job.WorkerID, ChildJobCount: 1, Progress: job.Progress, Title: job.TargetTitle,
 	}
+}
+
+// A single reason describes the work only when all contributing waits agree.
+func workWaitReason(state State, children []ChildJob) vocabulary.WaitReason {
+	if state != StateWaitingResource && state != StateAttention {
+		return ""
+	}
+	var reason vocabulary.WaitReason
+	for _, child := range children {
+		j := child.Job
+		if j.StepState != workflow.Waiting || stateFromJob(j) != state {
+			continue
+		}
+		if !j.WaitReason.Valid() || (reason != "" && reason != j.WaitReason) {
+			return ""
+		}
+		reason = j.WaitReason
+	}
+	return reason
 }
 
 func summarizeState(children []ChildJob, drive archiveintakeworkspace.DriveView, current bool) State {
@@ -821,6 +888,9 @@ func summarizeState(children []ChildJob, drive archiveintakeworkspace.DriveView,
 	}
 	if state == StateAttention || (current && (drive.HoldCount > 0 || driveNeedsReview(drive))) {
 		return StateAttention
+	}
+	if state == StatePaused || state == StateWaitingResource || state == StateQueued {
+		return state
 	}
 	if cancelled {
 		if state == StateCompleted {
@@ -850,6 +920,13 @@ func stateFromJob(summary archiveworkspace.JobSummary) State {
 		return StateAttention
 	}
 	switch summary.StepState {
+	case workflow.Waiting:
+		if summary.WaitReason.Valid() {
+			return StateWaitingResource
+		}
+		return StateQueued
+	case workflow.Paused:
+		return StatePaused
 	case workflow.Reserved, workflow.Running, workflow.Verifying:
 		return StateActive
 	case workflow.Completed:
@@ -879,12 +956,16 @@ func driveNeedsReview(drive archiveintakeworkspace.DriveView) bool {
 func stateRank(state State) int {
 	switch state {
 	case StateFailed:
-		return 5
+		return 7
 	case StateAttention:
-		return 4
+		return 6
 	case StateActive:
-		return 3
+		return 5
+	case StateWaitingResource:
+		return 4
 	case StateQueued:
+		return 3
+	case StatePaused:
 		return 2
 	case StateCompleted, StateCancelled:
 		return 1

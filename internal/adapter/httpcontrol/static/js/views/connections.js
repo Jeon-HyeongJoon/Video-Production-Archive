@@ -6,7 +6,7 @@
 import { html, useEffect, useRef } from "../lib.js";
 import { label, stateSignal, formatBytes, formatPercent, formatCount, clockTime } from "../core.js";
 import {
-  store, allDrives, allSessions, drivePhase, driveName, driveProgress, openDriveProblems, driveConnection, availability, driveOutcome,
+  store, loaded, mutationsLocked, allDrives, allSessions, drivePhase, driveName, driveProgress, openDriveProblems, driveConnection, availability, driveOutcome,
 } from "../store.js";
 import { route } from "../router.js";
 import { StatusIcon, Chevron, Swap, Meter, Fine, IssueTags, Empty } from "../ui.js";
@@ -81,8 +81,8 @@ function DriveRow({ drive: current }) {
     <b>${driveName(current)}</b>
     ${connection.state === "CONNECTED" ? html`<${Fine} text=${connection.text} />` : html`<span class="ok" data-signal=${connection.signal}><${StatusIcon} kind=${connection.signal === "fault" ? "fault" : "idle"} />${connection.text}</span>`}
     <span class="num">${current.connection_worker_id || current.worker_id || "배정 없음"}</span>
-    <span class="state"><${StatusIcon} kind=${outcome.kind} /><${Swap} text=${outcome.text} /></span>
-    ${phase === "intake" ? html`<span class="muted">—</span>`
+    <span class="state">${loaded.drives.value ? html`<${StatusIcon} kind=${outcome.kind} /><${Swap} text=${outcome.text} />` : "작업 이력 조회 중…"}</span>
+    ${!loaded.drives.value || phase === "intake" ? html`<span class="muted">—</span>`
       : phase === "done"
         ? html`<span class="num latest-scope">보관 ${formatCount(progress.storedFolders)} / ${formatCount(progress.folders)} 폴더 · 발견 ${formatCount(progress.discoveredFolders)} 폴더</span>`
         : html`<span class="cell-meter"><${Meter} value=${progress.pct / 100} label="현재 작업 보관 진행" /><span class="num">현재 작업 ${progress.pct}% · ${formatCount(progress.storedFolders)} / ${formatCount(progress.folders)} 폴더</span></span>`}
@@ -108,9 +108,9 @@ export function ConnectionsScreen() {
       <a class="btn" href="#/settings">에이전트 추가</a>
     </div>`,
     html`<section key="workers" class="section" id="connection-workers" aria-label="작업 PC">
-      <h2 class="section-title">작업 PC${" "}<span class="num" id="connection-worker-count">${workers.length}</span></h2>
+      <h2 class="section-title">작업 PC${" "}<span class="num" id="connection-worker-count">${loaded.workers.value ? workers.length : "—"}</span></h2>
       <div class="worker-list" id="worker-list">
-        ${workers.length ? workers.map((worker) => html`<${WorkerCard} key=${worker.worker_id} worker=${worker} focused=${focusWorker === worker.worker_id} />`) : html`<${Empty} text="작업 PC 없음" />`}
+        ${workers.length ? workers.map((worker) => html`<${WorkerCard} key=${worker.worker_id} worker=${worker} focused=${focusWorker === worker.worker_id} />`) : html`<${Empty} text=${loaded.workers.value ? "작업 PC 없음" : "작업 PC 조회 중…"} />`}
       </div>
     </section>`,
     html`<section key="drives" class="section" id="connection-drives" aria-label="드라이브">
@@ -121,10 +121,10 @@ export function ConnectionsScreen() {
       </div>
     </section>`,
     html`<section key="agents" class="section" id="connection-agents" aria-label="에이전트">
-      <h2 class="section-title">에이전트${" "}<span class="num" id="connection-agent-count">${sessions.length}</span></h2>
-      <${AgentTable} sessions=${sessions} />
-      <h2 class="section-title connection-subtitle">에이전트 실행 PC${" "}<span class="num">${hosts.length}</span></h2>
-      <${HostTable} hosts=${hosts} focus=${focusHost} />
+      <h2 class="section-title">에이전트${" "}<span class="num" id="connection-agent-count">${loaded.sessions.value ? sessions.length : "—"}</span></h2>
+      ${loaded.sessions.value ? html`<${AgentTable} sessions=${sessions} />` : html`<${Empty} text="에이전트 조회 중…" />`}
+      <h2 class="section-title connection-subtitle">에이전트 실행 PC${" "}<span class="num">${loaded.hosts.value ? hosts.length : "—"}</span></h2>
+      ${loaded.hosts.value ? html`<${HostTable} hosts=${hosts} focus=${focusHost} />` : html`<${Empty} text="에이전트 실행 PC 조회 중…" />`}
     </section>`,
   ];
 }
@@ -137,7 +137,7 @@ export function AgentTable({ sessions, rowClass = "", onRemove = null, removing 
       return html`<div class=${`trow ${rowClass}`.trim()} role="row" key=${session.session_id} data-session-id=${session.session_id}>
         <b>${session.name || session.session_id}</b><span class="num">${session.archivist_host_id}</span><span class="num">${session.cli_id}</span>
         ${signal === "online" ? html`<${Fine} text=${text} kind="online" />` : html`<span class="ok" data-signal=${signal}><${StatusIcon} kind=${signal} />${text}</span>`}
-        ${onRemove ? html`<button type="button" class="btn btn-sm" data-action="archivist-remove" disabled=${Boolean(removing)} onClick=${() => onRemove(session)}>${removing === session.session_id ? "제거 중" : "제거"}</button>` : null}
+        ${onRemove ? html`<button type="button" class="btn btn-sm" data-action="archivist-remove" disabled=${Boolean(removing) || mutationsLocked.value} onClick=${() => onRemove(session)}>${removing === session.session_id ? "제거 중" : "제거"}</button>` : null}
       </div>`;
     }) : html`<${Empty} text="에이전트 없음" />`}
   </div>`;

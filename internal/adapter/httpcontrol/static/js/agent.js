@@ -10,7 +10,7 @@
 import { html, useEffect, useRef, useState, useComputed, batch } from "./lib.js";
 import { label, finishedTurns, formatCount, clockTime, mutation, newID, startArchivistHost } from "./core.js";
 import {
-  ui, store, stale, refresh, allDrives, currentSession, allSessions, hostFor, activeTurn, availability, driveView, driveSelection,
+  ui, store, loaded, mutationsLocked, refresh, allDrives, currentSession, allSessions, hostFor, activeTurn, availability, driveView, driveSelection,
   selectionRefs, jobOf, workOf, workDrive, workspaces, workTitle, openNewWork,
 } from "./store.js";
 import { route, go } from "./router.js";
@@ -30,8 +30,8 @@ export function DiagnoseFailure({ jobID, stepID }) {
   const job = jobOf(jobID);
   const [pending, setPending] = useState(false);
   const [status, signal] = availability(session);
-  const unavailable = !job?.revision || stale.value || signal !== "online";
-  const reason = !job?.revision ? "작업 기록 미확인" : stale.value ? "연결 확인 필요" : status;
+  const unavailable = !job?.revision || mutationsLocked.value || signal !== "online";
+  const reason = !job?.revision ? "작업 기록 미확인" : mutationsLocked.value ? "연결 확인 필요" : status;
   const diagnose = async () => {
     if (pending || unavailable) return;
     setPending(true);
@@ -155,10 +155,10 @@ function AskCard({ card }) {
       <ul class="ask-effects"><li class="card-scope">${cardScope(card)}</li></ul>
       <div class="ask-actions">
         ${selection
-          ? [html`<button type="button" key="close" class="btn btn-sm" data-action="card-reject" disabled=${stale.value} onClick=${() => decideCard(card.action_card_id, "reject", "선택 요청 닫음")}>닫기</button>`,
+          ? [html`<button type="button" key="close" class="btn btn-sm" data-action="card-reject" disabled=${mutationsLocked.value} onClick=${() => decideCard(card.action_card_id, "reject", "선택 요청 닫음")}>닫기</button>`,
             html`<button type="button" key="select" class="btn btn-sm primary" onClick=${() => { openNewWork(); go("#/create"); }}>작업 대상 선택</button>`]
-          : [html`<button type="button" key="reject" class="btn btn-sm" data-action="card-reject" disabled=${stale.value} onClick=${() => decideCard(card.action_card_id, "reject")}>하지 않기</button>`,
-            html`<button type="button" key="run" class="btn btn-sm primary" data-action="card-execute" disabled=${stale.value} onClick=${() => decideCard(card.action_card_id, "execute")}>${card.approval_required ? "승인" : "진행"}</button>`]}
+          : [html`<button type="button" key="reject" class="btn btn-sm" data-action="card-reject" disabled=${mutationsLocked.value} onClick=${() => decideCard(card.action_card_id, "reject")}>하지 않기</button>`,
+            html`<button type="button" key="run" class="btn btn-sm primary" data-action="card-execute" disabled=${mutationsLocked.value} onClick=${() => decideCard(card.action_card_id, "execute")}>${card.approval_required ? "승인" : "진행"}</button>`]}
       </div>
     </div>
   </div>`;
@@ -420,7 +420,7 @@ function Composer({ session, enabled, reason, canWake, waking, wake, selectSessi
     }
   };
   const submit = (event) => { event.preventDefault(); send(text); };
-  const disabled = !enabled || sending || stale.value;
+  const disabled = !enabled || sending || mutationsLocked.value;
   return html`<form id="archivist-compose" class="composer" onSubmit=${submit}>
     ${enabled && !text ? html`<button type="button" class="starter" data-action="send" disabled=${disabled} onClick=${() => send(STARTER)}>“${STARTER}”</button>` : null}
     <div class="composer-box">
@@ -451,7 +451,7 @@ function Composer({ session, enabled, reason, canWake, waking, wake, selectSessi
       </div>
     </div>
     <span id="archivist-disabled-reason" class="pane-reason">${reason}</span>
-    ${session && canWake ? html`<button type="button" class="btn btn-sm agent-wake" data-action="archivist-start" disabled=${waking || stale.value} onClick=${wake}>${waking ? "에이전트 켜는 중" : "에이전트 켜기"}</button>` : null}
+    ${session && canWake ? html`<button type="button" class="btn btn-sm agent-wake" data-action="archivist-start" disabled=${waking || mutationsLocked.value} onClick=${wake}>${waking ? "에이전트 켜는 중" : "에이전트 켜기"}</button>` : null}
   </form>`;
 }
 
@@ -536,7 +536,7 @@ export function AgentPane() {
       <div class="thread-wrap">
         <div id="archivist-thread" class="thread" ref=${thread} onScroll=${onScroll} aria-live="polite">
           <div class="thread-inner" ref=${inner}>
-            ${!store.ready.value ? html`<p class="thread-empty">불러오는 중…</p>`
+            ${!loaded.sessions.value ? html`<p class="thread-empty">불러오는 중…</p>`
               : items.length ? html`<${Presence} items=${items} keyOf=${(item) => item.key}>${(item) => html`<${ThreadItem} item=${item} />`}<//>`
                 : html`<p class="thread-empty">대화 없음</p>`}
           </div>

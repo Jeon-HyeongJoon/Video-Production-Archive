@@ -1,11 +1,14 @@
 package transcription
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"videoarchive/internal/core/archive"
 	"videoarchive/internal/core/vocabulary"
@@ -60,14 +63,54 @@ type Segment struct {
 	Text        string `json:"text"`
 }
 
+// UnresolvedTiming preserves the engine's point on the original timeline.
+type UnresolvedTiming struct {
+	AtMillis int64  `json:"at_millis"`
+	Text     string `json:"text"`
+}
+
+// UndecodableText preserves the exact quoted engine token for review.
+// The byte slice is base64-encoded in the published JSON.
+type UndecodableText struct {
+	StartMillis int64  `json:"start_millis"`
+	EndMillis   int64  `json:"end_millis"`
+	RawJSON     []byte `json:"raw_json_base64"`
+}
+
 type Content struct {
-	Language string    `json:"language"`
-	Segments []Segment `json:"segments"`
+	UndecodableText  []UndecodableText  `json:"undecodable_text,omitempty"`
+	UnresolvedTiming []UnresolvedTiming `json:"unresolved_timing,omitempty"`
+	Language         string             `json:"language"`
+	Segments         []Segment          `json:"segments"`
 }
 
 func NewContent(language string, source []Segment) (Content, error) {
-	language = strings.ToLower(strings.TrimSpace(language))
-	segments := append([]Segment(nil), source...)
+	return (Content{Language: language, Segments: source}).Normalize()
+}
+
+func (source Content) Normalize() (Content, error) {
+	language := strings.ToLower(strings.TrimSpace(source.Language))
+	segments := make([]Segment, len(source.Segments))
+	copy(segments, source.Segments)
+	if len(source.UndecodableText) > 0 && len(segments) == 0 {
+		return Content{}, ErrInvalidContent
+	}
+	var undecodable []UndecodableText
+	for _, cue := range source.UndecodableText {
+		if cue.StartMillis < 0 || cue.EndMillis <= cue.StartMillis || len(cue.RawJSON) < 2 ||
+			cue.RawJSON[0] != '"' || utf8.Valid(cue.RawJSON) || !json.Valid(cue.RawJSON) {
+			return Content{}, ErrInvalidContent
+		}
+		cue.RawJSON = bytes.Clone(cue.RawJSON)
+		undecodable = append(undecodable, cue)
+	}
+	points := append([]UnresolvedTiming(nil), source.UnresolvedTiming...)
+	for i := range points {
+		points[i].Text = strings.TrimSpace(points[i].Text)
+		if points[i].AtMillis < 0 || points[i].Text == "" {
+			return Content{}, ErrInvalidContent
+		}
+	}
 	var previousEnd int64
 	for index := range segments {
 		segment := &segments[index]
@@ -78,10 +121,10 @@ func NewContent(language string, source []Segment) (Content, error) {
 		}
 		previousEnd = segment.EndMillis
 	}
-	if !languagePattern.MatchString(language) || len(segments) == 0 {
+	if !languagePattern.MatchString(language) || (len(segments) == 0 && len(points) == 0) {
 		return Content{}, ErrInvalidContent
 	}
-	return Content{Language: language, Segments: segments}, nil
+	return Content{Language: language, Segments: segments, UnresolvedTiming: points, UndecodableText: undecodable}, nil
 }
 
 // Transcript is a published Artifact with a stable, searchable timed-content
@@ -99,7 +142,7 @@ func NewTranscript(artifact archive.Artifact, profile Profile, source Content) (
 	if err != nil {
 		return Transcript{}, err
 	}
-	content, err := NewContent(source.Language, source.Segments)
+	content, err := source.Normalize()
 	if err != nil || artifact.ValidateDerived() != nil || artifact.Origin.ProcessingKind != vocabulary.ProcessingSTT ||
 		artifact.Origin.ProfileVersion != normalizedProfile.Reference() || len(artifact.Origin.InputArtifactIDs) != 1 ||
 		(normalizedProfile.Language != "auto" && content.Language != normalizedProfile.Language) {
@@ -111,7 +154,7 @@ func NewTranscript(artifact archive.Artifact, profile Profile, source Content) (
 }
 
 func (transcript Transcript) Validate() error {
-	content, err := NewContent(transcript.Content.Language, transcript.Content.Segments)
+	content, err := transcript.Content.Normalize()
 	if err != nil || !profileIDPattern.MatchString(transcript.ProfileID) || transcript.ProfileVersion == 0 ||
 		transcript.Artifact.ValidateDerived() != nil || transcript.Artifact.Origin.ProcessingKind != vocabulary.ProcessingSTT ||
 		transcript.Artifact.Origin.ProfileVersion != fmt.Sprintf("%s@v%d", transcript.ProfileID, transcript.ProfileVersion) ||

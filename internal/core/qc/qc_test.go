@@ -48,11 +48,19 @@ func TestIntegratedQCOnlyPassesCompleteMatchingRenditionEvidence(t *testing.T) {
 	}
 	output := OutputObservation{
 		Checksum: checksum, SizeBytes: int64(len(payload)), Containers: []string{"MP4", "mov"}, DurationMillis: 60_040,
-		VideoCodec: "H264", AudioCodec: "AAC", Width: 1920, Height: 1080, Decodable: true,
+		VideoCodec: "H264", AudioCodec: "AAC", Width: 1920, Height: 1080, DecodeStatus: DecodeCompleted,
 	}
 	report, err := Evaluate("QC-1", rendition, profile, source, output, Policy{DurationToleranceMillis: 100}, "WORKER-1", now.Add(time.Minute))
 	if err != nil || report.Outcome != Passed || len(report.Checks) != 8 {
 		t.Fatalf("matching rendition did not pass QC: report=%+v err=%v", report, err)
+	}
+
+	legacy := output
+	legacy.Decodable = true
+	legacy.DecodeStatus = ""
+	old, err := Evaluate("QC-LEGACY", rendition, profile, source, legacy, Policy{DurationToleranceMillis: 100}, "WORKER-1", now)
+	if err != nil || old.Outcome != Failed || old.Failure() == nil || old.Failure().Checks[0].Kind != CheckDecodable {
+		t.Fatal("unverified legacy boolean passed full decode", old, err)
 	}
 
 	silentSource := source
@@ -120,8 +128,8 @@ func TestSourceTimelineQCUsesClipSumInsteadOfAnySingleOriginalDuration(t *testin
 		t.Fatal(err)
 	}
 	output := OutputObservation{
-		Checksum: checksum, SizeBytes: int64(len(payload)), Containers: []string{"mp4"}, DurationMillis: 30_040,
-		VideoCodec: "h264", AudioCodec: "aac", Width: 1920, Height: 1080, Decodable: true,
+		Checksum: checksum, SizeBytes: int64(len(payload)), Containers: []string{"mp4"}, DurationMillis: 30_040, Chapters: []Chapter{{0, "ASSET-1"}, {10000, "ASSET-2"}, {22000, "ASSET-3"}},
+		VideoCodec: "h264", AudioCodec: "aac", Width: 1920, Height: 1080, DecodeStatus: DecodeCompleted,
 	}
 	passed, err := EvaluateTimeline("QC-TIMELINE-1", rendition, profile, timeline, true, output, Policy{DurationToleranceMillis: 100}, "WORKER-1", now)
 	if err != nil || passed.Outcome != Passed || passed.SourceTimelineID != timeline.ID {

@@ -219,7 +219,8 @@ func (coordinator *Coordinator) dispatchOnce(ctx context.Context, ignored map[st
 		EventID: commandID + ":event", EventType: "StepReserved", CommandID: commandID,
 		Actor: command.Actor{Type: command.SystemActor, ID: "dispatch-coordinator"}, RequestedVia: "dispatch_coordinator",
 		TargetID: state.ID, BeforeRevision: stateSnapshots[state.ID].Revision, AfterRevision: state.Revision, Reason: reason,
-		Payload: map[string]any{"step_id": step.Workflow.ID, "worker_id": workerDecision.WorkerID, "snapshot_id": metrics.SnapshotID},
+		Payload: map[string]any{"step_id": step.Workflow.ID, "worker_id": workerDecision.WorkerID, "snapshot_id": metrics.SnapshotID,
+			"step_observations": []job.StepObservation{step.Observation(commandID, "StepReserved", now)}},
 	}
 	envelope := command.Envelope{
 		CommandID: commandID, CommandType: "step.reserve",
@@ -326,7 +327,8 @@ func (coordinator *Coordinator) persistResourceWait(
 		EventID: commandID + ":event", EventType: "StepWaiting", CommandID: commandID,
 		Actor: command.Actor{Type: command.SystemActor, ID: "dispatch-coordinator"}, RequestedVia: "dispatch_coordinator",
 		TargetID: state.ID, BeforeRevision: snapshot.Revision, AfterRevision: state.Revision, Reason: recordReason,
-		Payload: map[string]any{"step_id": step.Workflow.ID, "wait_reason": reason},
+		Payload: map[string]any{"step_id": step.Workflow.ID, "wait_reason": reason,
+			"step_observations": []job.StepObservation{step.Observation(commandID, "StepWaiting", now)}},
 	}
 	expected := snapshot.Revision
 	if err := coordinator.store.Commit(commandID, command.Commit{

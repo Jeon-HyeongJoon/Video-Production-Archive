@@ -10,6 +10,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"videoarchive/internal/core/qc"
 )
 
 // Requirement: QCT-002
@@ -47,14 +49,14 @@ func TestFFprobeAdapterObservesPublishedRenditionBytesForQC(t *testing.T) {
 	if observation.Checksum != hex.EncodeToString(digest[:]) || observation.SizeBytes != int64(len(published)) ||
 		!reflect.DeepEqual(observation.Containers, []string{"mov", "mp4"}) || observation.DurationMillis != 60_040 ||
 		observation.VideoDurationMillis != 58_025 || observation.VideoCodec != "h264" || observation.AudioCodec != "aac" ||
-		observation.Width != 1920 || observation.Height != 1080 || !observation.Decodable {
+		observation.Width != 1920 || observation.Height != 1080 || observation.Decodable || observation.DecodeStatus != qc.DecodeNotRun {
 		t.Fatalf("QC observation is incomplete: %+v", observation)
 	}
 	argumentPayload, err := os.ReadFile(argumentsPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantArguments := []string{"-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-i", publishedPath}
+	wantArguments := []string{"-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-show_chapters", "-i", publishedPath}
 	gotArguments := strings.Split(strings.TrimSuffix(string(argumentPayload), "\n"), "\n")
 	if !reflect.DeepEqual(gotArguments, wantArguments) {
 		t.Fatalf("ffprobe QC arguments=%q want=%q", gotArguments, wantArguments)

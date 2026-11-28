@@ -8,7 +8,7 @@
 import { html, useEffect, useRef, useState, useComputed, effect } from "./lib.js";
 import { clockTime } from "./core.js";
 import {
-  store, ui, stale, visibleProblems, acknowledgeProblem, problemSubject, problemPath, workLane, workTitle, workDrive, driveNameOf, workspaces,
+  store, loaded, ui, stale, visibleProblems, acknowledgeProblem, problemSubject, problemPath, workLane, workTitle, workDrive, driveNameOf, workspaces,
   workText, workKind, workIssues, workHref, startVisit,
 } from "./store.js";
 import { route, menus, go, shared, onRoute } from "./router.js";
@@ -69,7 +69,8 @@ function Sidebar() {
     event.preventDefault();
     go(`#/search?q=${encodeURIComponent(query.trim())}`);
   };
-  const list = store.ready.value ? workspaces.value : null;
+  const list = loaded.work.value ? workspaces.value : null;
+  const alertsReady = store.ready.value;
   return html`<nav class="sidebar" aria-label="메뉴">
     <div class="side-tools">
       <form id="search-form" class="side-search" role="search" onSubmit=${search}>
@@ -79,7 +80,7 @@ function Sidebar() {
         <kbd aria-hidden="true">/</kbd>
       </form>
       <button type="button" id="alert-button" class="bell" aria-haspopup="dialog" aria-controls="alert-panel" aria-expanded=${ui.alertsOpen.value ? "true" : "false"}
-        data-new=${fresh ? "true" : "false"} aria-label=${`알림 · 실패 ${faults} · 직접 확인 ${items.length - faults}${fresh ? ` · 새 ${fresh}` : ""}`} onClick=${toggleAlerts}>
+        data-new=${fresh ? "true" : "false"} aria-label=${alertsReady ? `알림 · 실패 ${faults} · 직접 확인 ${items.length - faults}${fresh ? ` · 새 ${fresh}` : ""}` : "알림 조회 중"} onClick=${toggleAlerts}>
         <${Glyph} d=${GLYPH.bell} />
         ${items.length ? html`<b id="alert-count" class="bell-count num" data-signal=${faults ? "fault" : "decide"}><${Swap} text=${String(items.length)} /></b>` : null}
         ${fresh ? html`<i class="bell-new" aria-hidden="true"></i>` : null}
@@ -144,7 +145,7 @@ function AlertPanel() {
   const faults = items.filter((item) => item.signal === "fault").length;
   const fresh = ui.newProblems.value;
   return html`<section ref=${panel} id="alert-panel" class="alert-panel" role="dialog" aria-label="알림" style=${`top:${at.top}px;left:${at.left}px`}>
-    <div class="alert-head"><span>알림<span class="num">실패 ${faults} · 직접 확인 ${items.length - faults}</span></span>
+    <div class="alert-head"><span>알림<span class="num">${store.ready.value ? `실패 ${faults} · 직접 확인 ${items.length - faults}` : "조회 중…"}</span></span>
       <button type="button" class="icon-btn" aria-label="닫기" onClick=${closeAlerts}><${Glyph} d=${GLYPH.close} /></button></div>
     <div class="alert-list">
       ${items.length ? items.slice(0, ALERTS_SHOWN).map((item) => html`<button type="button" class="alert-item" key=${item.key} data-key=${item.key} data-kind=${item.kind} data-signal=${item.signal} onClick=${() => resolve(item)}>
@@ -152,7 +153,7 @@ function AlertPanel() {
         <span><b>${item.title}</b><small>${problemSubject(item)}</small></span>
         ${fresh.has(item.key) ? html`<span class="new-tag">새</span>` : html`<span></span>`}
         <${Glyph} d=${GLYPH.next} />
-      </button>`) : html`<p class="alert-empty">확인할 것 없음</p>`}
+      </button>`) : html`<p class="alert-empty">${store.ready.value ? "확인할 것 없음" : "확인 항목 조회 중…"}</p>`}
       ${items.length > ALERTS_SHOWN ? html`<p class="alert-empty">외 ${items.length - ALERTS_SHOWN}건 · 각 드라이브의 직접 확인할 항목에서 확인</p>` : null}
     </div>
   </section>`;
@@ -186,7 +187,9 @@ const BootScreen = () => html`<div class="boot-view" aria-busy="true"><span clas
 
 function Screen() {
   const now = route.value;
-  if (!store.ready.value) return html`<${BootScreen} />`;
+  if (["drive", "create", "connections"].includes(now.name) && !loaded.folders.value) return html`<${BootScreen} />`;
+  if (now.name === "jobs" && !loaded.work.value) return html`<${BootScreen} />`;
+  if (now.name === "settings" && !(loaded.sessions.value && loaded.hosts.value)) return html`<${BootScreen} />`;
   if (now.name === "create") return html`<${NewWorkScreen} />`;
   if (now.name === "jobs") return html`<${JobsScreen} />`;
   if (now.name === "run") return html`<${RunScreen} key=${now.workID} id=${now.workID} />`;

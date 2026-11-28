@@ -5,11 +5,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"path"
 	"regexp"
 	"strings"
 	"time"
 
+	"videoarchive/internal/core/archive"
+	"videoarchive/internal/core/mediaanalysis"
 	"videoarchive/internal/core/organization"
 	"videoarchive/internal/core/rendering"
 	"videoarchive/internal/core/vocabulary"
@@ -87,36 +90,39 @@ func (kind OutputKind) valid() bool {
 }
 
 type InputReference struct {
-	OriginalAssetID      string     `json:"original_asset_id,omitempty"`
-	OriginalName         string     `json:"original_name,omitempty"`
-	ArtifactID           string     `json:"artifact_id,omitempty"`
-	InspectionID         string     `json:"inspection_id,omitempty"`
-	StorageID            string     `json:"storage_id"`
-	RelativePath         string     `json:"relative_path"`
-	Checksum             string     `json:"checksum"`
-	DurationMillis       int64      `json:"duration_millis,omitempty"`
-	VideoDurationMillis  int64      `json:"video_duration_millis,omitempty"`
-	SourceCreatedAt      time.Time  `json:"source_created_at,omitempty"`
-	SourceSizeBytes      int64      `json:"source_size_bytes,omitempty"`
-	SourceContainer      string     `json:"source_container,omitempty"`
-	SourceBitRateBPS     int64      `json:"source_bitrate_bps,omitempty"`
-	VideoCodec           string     `json:"video_codec,omitempty"`
-	VideoProfile         string     `json:"video_profile,omitempty"`
-	Width                int        `json:"width,omitempty"`
-	Height               int        `json:"height,omitempty"`
-	FrameRateNumerator   int64      `json:"frame_rate_numerator,omitempty"`
-	FrameRateDenominator int64      `json:"frame_rate_denominator,omitempty"`
-	VideoPixelFormat     string     `json:"video_pixel_format,omitempty"`
-	VideoBitRateBPS      int64      `json:"video_bitrate_bps,omitempty"`
-	HasAudio             bool       `json:"has_audio,omitempty"`
-	AudioCodec           string     `json:"audio_codec,omitempty"`
-	AudioProfile         string     `json:"audio_profile,omitempty"`
-	AudioBitRateBPS      int64      `json:"audio_bitrate_bps,omitempty"`
-	AudioSampleRateHz    int        `json:"audio_sample_rate_hz,omitempty"`
-	AudioChannels        int        `json:"audio_channels,omitempty"`
-	AudioChannelLayout   string     `json:"audio_channel_layout,omitempty"`
-	ProfileReference     string     `json:"profile_reference,omitempty"`
-	Kind                 OutputKind `json:"kind,omitempty"`
+	ParentArtifactID     string                          `json:"parent_artifact_id,omitempty"`
+	AudioStreamIndex     *int                            `json:"audio_stream_index,omitempty"`
+	SpeechAssessment     *mediaanalysis.SpeechAssessment `json:"speech_assessment,omitempty"`
+	OriginalAssetID      string                          `json:"original_asset_id,omitempty"`
+	OriginalName         string                          `json:"original_name,omitempty"`
+	ArtifactID           string                          `json:"artifact_id,omitempty"`
+	InspectionID         string                          `json:"inspection_id,omitempty"`
+	StorageID            string                          `json:"storage_id"`
+	RelativePath         string                          `json:"relative_path"`
+	Checksum             string                          `json:"checksum"`
+	DurationMillis       int64                           `json:"duration_millis,omitempty"`
+	VideoDurationMillis  int64                           `json:"video_duration_millis,omitempty"`
+	SourceCreatedAt      time.Time                       `json:"source_created_at,omitempty"`
+	SourceSizeBytes      int64                           `json:"source_size_bytes,omitempty"`
+	SourceContainer      string                          `json:"source_container,omitempty"`
+	SourceBitRateBPS     int64                           `json:"source_bitrate_bps,omitempty"`
+	VideoCodec           string                          `json:"video_codec,omitempty"`
+	VideoProfile         string                          `json:"video_profile,omitempty"`
+	Width                int                             `json:"width,omitempty"`
+	Height               int                             `json:"height,omitempty"`
+	FrameRateNumerator   int64                           `json:"frame_rate_numerator,omitempty"`
+	FrameRateDenominator int64                           `json:"frame_rate_denominator,omitempty"`
+	VideoPixelFormat     string                          `json:"video_pixel_format,omitempty"`
+	VideoBitRateBPS      int64                           `json:"video_bitrate_bps,omitempty"`
+	HasAudio             bool                            `json:"has_audio,omitempty"`
+	AudioCodec           string                          `json:"audio_codec,omitempty"`
+	AudioProfile         string                          `json:"audio_profile,omitempty"`
+	AudioBitRateBPS      int64                           `json:"audio_bitrate_bps,omitempty"`
+	AudioSampleRateHz    int                             `json:"audio_sample_rate_hz,omitempty"`
+	AudioChannels        int                             `json:"audio_channels,omitempty"`
+	AudioChannelLayout   string                          `json:"audio_channel_layout,omitempty"`
+	ProfileReference     string                          `json:"profile_reference,omitempty"`
+	Kind                 OutputKind                      `json:"kind,omitempty"`
 }
 
 type OutputTarget struct {
@@ -128,6 +134,9 @@ type OutputTarget struct {
 }
 
 type StepExecutionParameters struct {
+	RequireSpeechAssessment    bool                               `json:"require_speech_assessment,omitempty"`
+	OccasionID                 string                             `json:"occasion_id,omitempty"`
+	OccasionMetadataPaths      map[string]string                  `json:"occasion_metadata_paths,omitempty"`
 	ArchiveRunID               string                             `json:"archive_run_id,omitempty"`
 	ArchiveIntakeSessionID     string                             `json:"archive_intake_session_id,omitempty"`
 	StartIdempotencyKey        string                             `json:"start_idempotency_key,omitempty"`
@@ -175,6 +184,7 @@ func NewStepExecutionSpec(source StepExecutionSpec) (StepExecutionSpec, error) {
 	spec.TemplateName = strings.TrimSpace(source.TemplateName)
 	spec.ProfileReference = strings.TrimSpace(source.ProfileReference)
 	spec.Parameters.ArchiveRunID = strings.TrimSpace(source.Parameters.ArchiveRunID)
+	spec.Parameters.OccasionMetadataPaths = maps.Clone(source.Parameters.OccasionMetadataPaths)
 	spec.Parameters.ArchiveIntakeSessionID = strings.TrimSpace(source.Parameters.ArchiveIntakeSessionID)
 	spec.Parameters.StartIdempotencyKey = strings.TrimSpace(source.Parameters.StartIdempotencyKey)
 	spec.Parameters.SourceStorageID = strings.TrimSpace(source.Parameters.SourceStorageID)
@@ -200,6 +210,10 @@ func NewStepExecutionSpec(source StepExecutionSpec) (StepExecutionSpec, error) {
 	normalizeInputs := func(inputs []InputReference) {
 		for index := range inputs {
 			input := &inputs[index]
+			if input.AudioStreamIndex != nil {
+				index := *input.AudioStreamIndex
+				input.AudioStreamIndex = &index
+			}
 			input.OriginalAssetID = strings.TrimSpace(input.OriginalAssetID)
 			input.OriginalName = strings.TrimSpace(input.OriginalName)
 			input.ArtifactID = strings.TrimSpace(input.ArtifactID)
@@ -275,7 +289,7 @@ func (spec StepExecutionSpec) validWithoutDigest() bool {
 	for _, input := range spec.Inputs {
 		identity := input.OriginalAssetID + "\x00" + input.ArtifactID
 		if (input.OriginalAssetID == "" && input.ArtifactID == "") || input.StorageID == "" || !safeRelative(input.RelativePath) ||
-			!sha256Pattern.MatchString(input.Checksum) || (input.Kind != "" && !input.Kind.valid()) || seenInputs[identity] {
+			!sha256Pattern.MatchString(input.Checksum) || (input.Kind != "" && !input.Kind.valid()) || seenInputs[identity] || (input.AudioStreamIndex != nil && *input.AudioStreamIndex < 0) {
 			return false
 		}
 		seenInputs[identity] = true
@@ -289,6 +303,9 @@ func (spec StepExecutionSpec) validWithoutDigest() bool {
 			((input.FrameRateNumerator == 0) != (input.FrameRateDenominator == 0)) || input.FrameRateNumerator < 0 || input.FrameRateDenominator < 0 {
 			return false
 		}
+	}
+	if !spec.validOccasionPaths() {
+		return false
 	}
 	if spec.Parameters.MediaFolder != "" && !safeRelative(spec.Parameters.MediaFolder) {
 		return false
@@ -309,7 +326,8 @@ func (spec StepExecutionSpec) validWithoutDigest() bool {
 			spec.Outputs[0].Kind == OutputArchiveCatalogVerification && spec.Parameters.ArchiveStorageID != "" &&
 			spec.Parameters.SourceTimeline == nil
 	case OperationRebuildArchiveCatalog:
-		return len(spec.Inputs) == 0 && len(spec.Outputs) == 1 &&
+		reviewed := len(spec.Inputs) == 1 && spec.Inputs[0].Kind == OutputArchiveCatalogVerification && spec.Inputs[0].ArtifactID != ""
+		return (len(spec.Inputs) == 0 || reviewed) && len(spec.Outputs) == 1 &&
 			spec.Outputs[0].Kind == OutputArchiveCatalog && spec.Outputs[0].StorageID == spec.Parameters.ArchiveStorageID &&
 			spec.Parameters.SourceTimeline == nil
 	case OperationRenderRecording:
@@ -361,6 +379,59 @@ func (spec StepExecutionSpec) validWithoutDigest() bool {
 	default:
 		return true
 	}
+}
+
+func (spec StepExecutionSpec) validOccasionPaths() bool {
+	p := spec.Parameters
+	if p.OccasionID == "" {
+		return len(p.OccasionMetadataPaths) == 0
+	}
+	if p.ArchiveRunID == "" || strings.TrimSpace(p.OccasionID) != p.OccasionID {
+		return false
+	}
+	if p.ArchivePackageID != "" {
+		_, ok := archive.OccasionVideoPath(p.ArchivePackageMetadataPath)
+		return ok
+	}
+	// An organize spec already holds each address in its own output target.
+	// Earlier Steps carry the addresses by original ID ("" for a sequence).
+	paths := p.OccasionMetadataPaths
+	if spec.Operation == OperationOrganizeMedia {
+		paths = make(map[string]string, len(spec.Outputs))
+		for _, out := range spec.Outputs {
+			if out.Kind != OutputOrganizedMedia || paths[out.OriginalAssetID] != "" ||
+				(len(p.OccasionMetadataPaths) > 0 && p.OccasionMetadataPaths[out.OriginalAssetID] != out.RelativePath) {
+				return false
+			}
+			paths[out.OriginalAssetID] = out.RelativePath
+		}
+	}
+	if p.SourceTimeline != nil {
+		if len(paths) != 1 || paths[""] == "" {
+			return false
+		}
+	} else {
+		if len(paths) != len(p.SourceInputs) || len(paths) == 0 {
+			return false
+		}
+		for _, input := range p.SourceInputs {
+			if paths[input.OriginalAssetID] == "" {
+				return false
+			}
+		}
+	}
+	var directory string
+	seen := make(map[string]bool, len(paths))
+	for _, metadata := range paths {
+		_, ok := archive.OccasionVideoPath(metadata)
+		dir := path.Dir(metadata)
+		key := strings.ToLower(metadata)
+		if !ok || seen[key] || (directory != "" && dir != directory) {
+			return false
+		}
+		seen[key], directory = true, dir
+	}
+	return true
 }
 
 func (spec StepExecutionSpec) hasPinnedRenderProfiles() bool {

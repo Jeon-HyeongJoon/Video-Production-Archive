@@ -25,7 +25,7 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	store := &Store{db: db, release: release}
-	if err := store.migrate(context.Background()); err != nil {
+	if err := EnsureSchema(context.Background(), db); err != nil {
 		release()
 		return nil, err
 	}
@@ -36,7 +36,7 @@ func (store *Store) Close() error {
 	return store.release()
 }
 
-func (store *Store) migrate(ctx context.Context) error {
+func EnsureSchema(ctx context.Context, db *sql.DB) error {
 	statements := []string{
 		`PRAGMA busy_timeout = 5000`,
 		`PRAGMA journal_mode = WAL`,
@@ -49,11 +49,13 @@ func (store *Store) migrate(ctx context.Context) error {
 			UNIQUE(run_id, phase)
 		)`,
 		`CREATE INDEX IF NOT EXISTS capability_evidence_recent ON capability_evidence(phase,sequence)`,
+		`CREATE INDEX IF NOT EXISTS capability_target ON capability_evidence(json_extract(payload,'$.target_id'),sequence)`,
+		`CREATE INDEX IF NOT EXISTS capability_job ON capability_evidence(json_extract(payload,'$.job_id'),sequence)`,
 		`CREATE INDEX IF NOT EXISTS capability_evidence_run_sequence
 			ON capability_evidence(run_id, sequence)`,
 	}
 	for _, statement := range statements {
-		if _, err := store.db.ExecContext(ctx, statement); err != nil {
+		if _, err := db.ExecContext(ctx, statement); err != nil {
 			return fmt.Errorf("initialize sqlite evidence store: %w", err)
 		}
 	}
@@ -61,6 +63,13 @@ func (store *Store) migrate(ctx context.Context) error {
 }
 
 func (store *Store) Append(ctx context.Context, evidence capability.Evidence) error {
+	return Append(ctx, store.db, evidence)
+}
+
+// Append accepts the active command transaction for fenced Worker outcomes.
+func Append(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, evidence capability.Evidence) error {
 	if err := evidence.Validate(); err != nil {
 		return err
 	}
@@ -68,7 +77,7 @@ func (store *Store) Append(ctx context.Context, evidence capability.Evidence) er
 	if err != nil {
 		return err
 	}
-	_, err = store.db.ExecContext(ctx, `
+	_, err = db.ExecContext(ctx, `
 		INSERT INTO capability_evidence(run_id, phase, observed_at, payload)
 		VALUES (?, ?, ?, ?)
 	`, evidence.RunID, evidence.Phase, evidence.ObservedAt.UTC().Format("2006-01-02T15:04:05.999999999Z07:00"), payload)
@@ -100,10 +109,20 @@ func (store *Store) ByRun(ctx context.Context, runID string) ([]capability.Evide
 }
 
 func (store *Store) RecentCapabilityRuns(ctx context.Context) ([]capability.Evidence, error) {
+	return store.ByTarget(ctx, "")
+}
+
+func (store *Store) ByTarget(ctx context.Context, target string) ([]capability.Evidence, error) {
 	// Include interrupted invocations at their last recorded phase.
-	rows, err := store.db.QueryContext(ctx, `SELECT e.payload FROM capability_evidence e WHERE NOT EXISTS (
+	query := `SELECT e.payload FROM capability_evidence e WHERE `
+	var args []any
+	if target != "" {
+		query += `(json_extract(e.payload,'$.target_id')=? OR json_extract(e.payload,'$.job_id')=?) AND `
+		args = []any{target, target}
+	}
+	rows, err := store.db.QueryContext(ctx, query+`NOT EXISTS (
  SELECT 1 FROM capability_evidence n WHERE n.run_id=e.run_id AND n.sequence>e.sequence)
- ORDER BY e.sequence DESC LIMIT 50`)
+ ORDER BY e.sequence DESC LIMIT 50`, args...)
 	if err != nil {
 		return nil, err
 	}

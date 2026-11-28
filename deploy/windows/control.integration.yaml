@@ -4,7 +4,7 @@ database:
 server:
   listen_address: 127.0.0.1:18080
   allowed_cidrs: [127.0.0.0/8]
-  allowed_origins: [http://127.0.0.1:18080, http://100.121.90.20:19080]
+  allowed_origins: [http://127.0.0.1:18080, http://100.121.90.20:19080, http://192.168.0.15:19080]
   trusted_proxies: []
 security:
   auth_mode: disabled

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"log/slog"
 	"time"
+	"videoarchive/internal/application/capability"
+	"videoarchive/internal/core/command"
 
 	"videoarchive/internal/application/archiveworkspace"
 	"videoarchive/internal/application/jobcontrol"
@@ -137,6 +139,7 @@ type CompletionObserver interface {
 }
 
 type Service struct {
+	evidence   capability.EvidenceSink
 	store      Store
 	projection ProjectionWriter
 	dispatcher Dispatcher
@@ -204,33 +207,36 @@ func (service *Service) ReconcileCompletions(ctx context.Context) error {
 	}
 	var combined error
 	for _, item := range work {
-		stage := "JOB_PROJECTION"
-		reconcileErr := service.project(ctx, item.State)
-		if reconcileErr == nil {
-			stage = "COMPLETION_OBSERVER"
-			for _, observer := range service.observers {
-				if err := observer.ObserveCompletion(ctx, item.State); err != nil {
-					reconcileErr = err
-					break
-				}
-			}
-		}
-		if reconcileErr == nil {
-			stage = "DISPATCH"
-			reconcileErr = service.dispatcher.DispatchAvailable(ctx)
-		}
-		if reconcileErr != nil {
-			if recordErr := service.store.RecordWorkerCompletionFailure(ctx, item.ID, stage, service.now().UTC()); recordErr != nil {
-				combined = errors.Join(combined, recordErr)
-			}
-			combined = errors.Join(combined, reconcileErr)
-			continue
-		}
-		if err := service.store.MarkWorkerCompletionDelivered(ctx, item.ID, service.now().UTC()); err != nil {
-			combined = errors.Join(combined, err)
-		}
+		err := capability.Observe(ctx, service.evidence, capability.Input{Name: "archive.worker.completion.deliver", Version: 1, Command: command.Envelope{Actor: command.Actor{Type: vocabulary.ActorSystem, ID: "worker-control"}, TargetID: item.ID, RequestedVia: "coordinator"}, Correlation: capability.Correlation{JobID: item.State.ID}}, service.now, func() (capability.Reference, error) {
+			return capability.Reference{ResultID: item.ID}, service.deliverCompletion(ctx, item)
+		})
+		combined = errors.Join(combined, err)
 	}
 	return combined
+}
+
+func (service *Service) SetEvidenceSink(sink capability.EvidenceSink) { service.evidence = sink }
+func (service *Service) deliverCompletion(ctx context.Context, item CompletionWork) error {
+	stage := "JOB_PROJECTION"
+	reconcileErr := service.project(ctx, item.State)
+	if reconcileErr == nil {
+		stage = "COMPLETION_OBSERVER"
+		for _, observer := range service.observers {
+			if err := observer.ObserveCompletion(ctx, item.State); err != nil {
+				reconcileErr = err
+				break
+			}
+		}
+	}
+	if reconcileErr == nil {
+		stage = "DISPATCH"
+		reconcileErr = service.dispatcher.DispatchAvailable(ctx)
+	}
+	if reconcileErr != nil {
+		recordErr := service.store.RecordWorkerCompletionFailure(ctx, item.ID, stage, service.now().UTC())
+		return errors.Join(reconcileErr, recordErr, &command.ExecutionFailure{Code: stage + "_FAILED", Message: stage})
+	}
+	return service.store.MarkWorkerCompletionDelivered(ctx, item.ID, service.now().UTC())
 }
 
 func (service *Service) PendingCancellation(ctx context.Context, workerID, jobID, stepID string, fencingToken uint64) (Cancellation, error) {

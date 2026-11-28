@@ -58,6 +58,12 @@ func (publisher *Publisher) Publish(request Request) (archive.Artifact, error) {
 		builder.WriteString(segment.Text)
 		builder.WriteByte('\n')
 	}
+	for _, point := range request.Transcript.Content.UnresolvedTiming {
+		fmt.Fprintf(&builder, "[표시 구간 미확정 · %s] %s\n", formatTimecode(point.AtMillis), point.Text)
+	}
+	for _, cue := range request.Transcript.Content.UndecodableText {
+		fmt.Fprintf(&builder, "[문구 판독 필요 · %s --> %s]\n", formatTimecode(cue.StartMillis), formatTimecode(cue.EndMillis))
+	}
 	payload := []byte(builder.String())
 	if directory := path.Dir(published); directory != "." {
 		if err := publisher.root.MkdirAll(directory, 0o755); err != nil {
@@ -75,12 +81,7 @@ func (publisher *Publisher) Publish(request Request) (archive.Artifact, error) {
 	sum := sha256.Sum256(verified)
 	artifact := archive.Artifact{
 		ID: request.ID, Path: published, Size: int64(len(verified)), Checksum: hex.EncodeToString(sum[:]),
-		Origin: archive.Provenance{
-			OriginalAssetID:  request.Transcript.Artifact.Origin.OriginalAssetID,
-			InputArtifactIDs: []string{request.Transcript.Artifact.ID}, ProcessingKind: vocabulary.ProcessingSTT,
-			ProcessorVersion: "archive-transcript-text-v2", ProfileVersion: "plain-text-timecode@v1",
-			CreatedBy: publisher.workerID, CreatedAt: publisher.now().UTC(),
-		},
+		Origin: request.Transcript.Artifact.ChildProvenance(vocabulary.ProcessingSTT, "archive-transcript-text-v2", "plain-text-timecode@v1", publisher.workerID, publisher.now().UTC()),
 	}
 	if artifact.ValidateDerived() != nil {
 		return archive.Artifact{}, ErrInvalidRequest

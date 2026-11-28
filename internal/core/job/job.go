@@ -219,6 +219,7 @@ func (handler *Handler) recoverExpiredExecution(envelope command.Envelope, snaps
 	default:
 		return command.Change{}, command.DeterministicFailure("RECOVERY_NOT_SAFE", workflow.ErrIllegalTransition)
 	}
+	assignedWorker := step.WorkerID
 	step.Workflow.ExecutionLease = nil
 	step.WorkerID = ""
 	step.ReadyAt = now
@@ -230,11 +231,13 @@ func (handler *Handler) recoverExpiredExecution(envelope command.Envelope, snaps
 		ActorType: envelope.Actor.Type, ActorID: envelope.Actor.ID, AppliedAt: now, ResultingState: step.Workflow.State,
 	}
 	step.RecoveryEvidence = append(step.RecoveryEvidence, recovery)
+	observation := step.Observation(envelope.CommandID, "StepRecoveryApplied", now)
+	observation.WorkerID = assignedWorker
 	state.CurrentStepID = step.Workflow.ID
 	state.Revision = snapshot.Revision + 1
 	return stateChange(envelope, state, "StepRecoveryApplied", map[string]any{
 		"step_id": step.Workflow.ID, "recovery_evidence": recovery,
-	})
+	}, observation)
 }
 
 func validRecoveryParameters(parameters RecoverExpiredExecutionParameters) bool {
@@ -408,11 +411,17 @@ func (handler *Handler) create(envelope command.Envelope, snapshot command.Snaps
 		TargetTitle:   strings.TrimSpace(parameters.TargetTitle),
 		CurrentStepID: currentStepID, Steps: steps, RecoverySource: cloneRecoverySource(parameters.RecoverySource),
 	}
+	var ready []StepObservation
+	for _, step := range steps {
+		if step.ExecutorKind == vocabulary.ExecutorWorker && !step.ReadyAt.IsZero() {
+			ready = append(ready, step.Observation(envelope.CommandID, "StepReady", now))
+		}
+	}
 	return stateChange(envelope, state, "JobCreated", map[string]any{
 		"template_name": state.TemplateName, "target_title": state.TargetTitle,
 		"completed_control_step_ids": parameters.CompletedControlStepIDs,
 		"recovery_source":            state.RecoverySource,
-	})
+	}, ready...)
 }
 
 func recoveryTemplate(action string) string {
@@ -490,8 +499,10 @@ func (handler *Handler) cancel(envelope command.Envelope, snapshot command.Snaps
 	now := handler.now().UTC()
 	pendingStops := make([]string, 0)
 	cancelledSteps := make([]string, 0)
+	var observations []StepObservation
 	for index := range state.Steps {
 		step := &state.Steps[index]
+		wasReserved := step.Workflow.State == workflow.Reserved
 		switch step.Workflow.State {
 		case workflow.Completed, workflow.Failed, workflow.Cancelled:
 			continue
@@ -523,6 +534,13 @@ func (handler *Handler) cancel(envelope command.Envelope, snapshot command.Snaps
 		default:
 			return command.Change{}, command.DeterministicFailure("JOB_CANNOT_CANCEL", workflow.ErrIllegalTransition)
 		}
+		if step.ExecutorKind == vocabulary.ExecutorWorker && step.Workflow.State == workflow.Cancelled {
+			event := "StepCancelled"
+			if wasReserved {
+				event = "StepAssignmentCancelled"
+			}
+			observations = append(observations, step.Observation(envelope.CommandID, event, now))
+		}
 	}
 	if len(pendingStops) == 0 && len(cancelledSteps) == 0 {
 		return command.Change{}, command.DeterministicFailure("JOB_CANNOT_CANCEL", workflow.ErrIllegalTransition)
@@ -535,7 +553,7 @@ func (handler *Handler) cancel(envelope command.Envelope, snapshot command.Snaps
 	return stateChange(envelope, state, eventType, map[string]any{
 		"pending_stop_step_ids": pendingStops,
 		"cancelled_step_ids":    cancelledSteps,
-	})
+	}, observations...)
 }
 
 func Decode(snapshot command.Snapshot) (State, error) {
@@ -561,7 +579,10 @@ func (state *State) currentStep() *Step {
 	return nil
 }
 
-func stateChange(envelope command.Envelope, state State, eventType string, payload map[string]any) (command.Change, error) {
+func stateChange(envelope command.Envelope, state State, eventType string, payload map[string]any, observations ...StepObservation) (command.Change, error) {
+	if len(observations) > 0 {
+		payload["step_observations"] = observations
+	}
 	encoded, err := json.Marshal(state)
 	if err != nil {
 		return command.Change{}, err

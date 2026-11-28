@@ -92,7 +92,14 @@ func storedOutputs(d organization.OrganizationDecision, state job.State) []store
 			pkg.role = d.SourceRole.Role
 		}
 		pkg.presentation, _ = archive.PresentPackage(out.ID, d.Folder, sourceNames)
-		if pkg.directory == path.Join("packages", out.ID, "revisions", "000001") && pkg.presentation.VideoFileName != "" {
+		if organize.ExecutionSpec != nil && organize.ExecutionSpec.Parameters.OccasionID != "" {
+			video, ok := archive.OccasionVideoPath(target.RelativePath)
+			if !ok || target.RelativePath != out.RelativePath {
+				continue
+			}
+			pkg.directory = path.Dir(video)
+			pkg.presentation.PackageDirectory, pkg.presentation.VideoFileName = pkg.directory, path.Base(video)
+		} else if pkg.directory == path.Join("packages", out.ID, "revisions", "000001") && pkg.presentation.VideoFileName != "" {
 			pkg.presentation.VideoFileName = "video.mp4"
 		}
 		qcBasis := qcRefs[target.OriginalAssetID]

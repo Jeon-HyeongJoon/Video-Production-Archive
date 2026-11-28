@@ -34,7 +34,8 @@ type CompactRevision struct {
 // CompactDocument is the private, DB-independent recovery record for layout v3.
 // Human-facing files stay beside it; prior logical revisions stay in Revisions.
 type CompactDocument struct {
-	SchemaVersion int `json:"schema_version"`
+	Preservation  *PreservationReceipt `json:"preservation,omitempty"`
+	SchemaVersion int                  `json:"schema_version"`
 	Metadata
 	State          archive.PackageState `json:"state"`
 	ManifestDigest string               `json:"manifest_digest"`
@@ -110,7 +111,7 @@ func (publisher *Publisher) ReviseCompact(request RevisionRequest) (Package, err
 		return replayed, replayErr
 	}
 	document, err := publisher.readCompactDocument(current.packageDirectory)
-	if err != nil || document.PackageID != request.PackageID || document.Revision != current.Revision {
+	if err != nil || document.Preservation != nil || document.PackageID != request.PackageID || document.Revision != current.Revision {
 		return Package{}, fmt.Errorf("read compact package: %w", errors.Join(ErrInvalidRequest, err))
 	}
 	transcript, _, err := publisher.readVerifiedSource(request.Transcript)
@@ -290,15 +291,6 @@ func (publisher *Publisher) writeCompactDocument(directory string, document Comp
 		return err
 	}
 	return publisher.writeCurrentFile(path.Join(directory, CompactPackageDocumentName), payload)
-}
-
-func (publisher *Publisher) commitCompact(current currentDocument) error {
-	document, err := publisher.readCompactDocument(current.packageDirectory)
-	if err != nil || document.Revision != current.Revision || document.ManifestDigest != current.ManifestDigest {
-		return errors.Join(ErrInvalidRequest, err)
-	}
-	document.State = archive.PackageCommitted
-	return publisher.writeCompactDocument(current.packageDirectory, document)
 }
 
 func InspectCompactPackage(root *archive.StorageRoot, directory string) (Package, error) {

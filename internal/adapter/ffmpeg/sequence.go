@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
@@ -26,6 +27,7 @@ type SequenceRequest struct {
 	MarkerArtifactID      string
 	Timeline              organization.SourceTimeline
 	ResolvedInputPaths    map[string]string
+	AudioStreamIndexes    map[string]int
 	HasAudio              bool
 	TemporaryOutputPath   string
 	PublishedOutputPath   string
@@ -103,19 +105,39 @@ func (renderer *SequenceRenderer) Render(ctx context.Context, request SequenceRe
 		rootOriginalAssetIDs = append(rootOriginalAssetIDs, clip.OriginalAssetID)
 	}
 	if request.OutputRoot != nil {
-		if err := request.OutputRoot.MkdirAll(path.Dir(artifactPath), 0o755); err != nil {
-			return SequenceResult{}, err
+		if dir := path.Dir(artifactPath); dir != "." {
+			if err := request.OutputRoot.MkdirAll(dir, 0o755); err != nil {
+				return SequenceResult{}, err
+			}
 		}
 	} else if err := os.MkdirAll(filepath.Dir(request.PublishedOutputPath), 0o755); err != nil {
 		return SequenceResult{}, err
 	}
-	arguments := sequenceArguments(inputPaths, request.HasAudio, request.TemporaryOutputPath, profile)
+	// Reuse this attempt's marker temporary path for the muxer's chapter input.
+	// The final sidecar is staged here after the encoder has closed its input.
+	defer func() {
+		if renderErr != nil {
+			renderErr = errors.Join(renderErr, removeTemporaryFile(renderer.markerRoot, temporaryMarkerPath, ""))
+		}
+	}()
+	if dir := path.Dir(temporaryMarkerPath); dir != "." {
+		if err := renderer.markerRoot.MkdirAll(dir, 0o755); err != nil {
+			return SequenceResult{}, err
+		}
+	}
+	if err := renderer.markerRoot.WriteFile(temporaryMarkerPath, chapterMetadata(request.Timeline), 0600); err != nil {
+		return SequenceResult{}, err
+	}
+	chapterPath, err := renderer.markerRoot.ExternalProcessPath(temporaryMarkerPath)
+	if err != nil {
+		return SequenceResult{}, err
+	}
 	defer func() {
 		if renderErr != nil {
 			renderErr = errors.Join(renderErr, removeTemporaryFile(request.OutputRoot, request.TemporaryArtifactPath, request.TemporaryOutputPath))
 		}
 	}()
-	if err := renderer.runner.Run(ctx, renderer.executable, arguments); err != nil {
+	if err := renderer.encodeSequence(ctx, request, profile, inputPaths, chapterPath, temporaryMarkerPath); err != nil {
 		return SequenceResult{}, errors.Join(ErrRenderFailed, err)
 	}
 	if err := renderer.verifier.Verify(request.TemporaryOutputPath); err != nil {
@@ -128,11 +150,6 @@ func (renderer *SequenceRenderer) Render(ctx context.Context, request SequenceRe
 	if err != nil {
 		return SequenceResult{}, errors.Join(ErrRenderFailed, err)
 	}
-	defer func() {
-		if renderErr != nil {
-			renderErr = errors.Join(renderErr, removeTemporaryFile(renderer.markerRoot, temporaryMarkerPath, ""))
-		}
-	}()
 	if err := renderer.markerRoot.WriteFile(temporaryMarkerPath, markerPayload, 0o600); err != nil {
 		return SequenceResult{}, errors.Join(ErrRenderFailed, err)
 	}
@@ -240,50 +257,93 @@ func matchingSequenceFileExists(root *archive.StorageRoot, published, staged str
 	return true, nil
 }
 
-func sequenceArguments(inputPaths []string, hasAudio bool, outputPath string, profile rendering.Profile) []string {
-	arguments := []string{"-hide_banner", "-nostdin", "-y"}
-	for _, inputPath := range inputPaths {
-		arguments = append(arguments, "-i", inputPath)
+// Each clip occupies one MP4 chapter. The initial chapter names the first
+// source; all subsequent chapter starts are the timeline's interior cuts.
+func chapterMetadata(timeline organization.SourceTimeline) []byte {
+	var metadata strings.Builder
+	metadata.WriteString(";FFMETADATA1\n")
+	escape := strings.NewReplacer("\\", "\\\\", "=", "\\=", ";", "\\;", "#", "\\#", "\n", "\\\n")
+	var start int64
+	for _, clip := range timeline.Clips {
+		end := start + clip.OutMillis - clip.InMillis
+		fmt.Fprintf(&metadata, "[CHAPTER]\nTIMEBASE=1/1000\nSTART=%d\nEND=%d\ntitle=%s\n", start, end, escape.Replace(clip.OriginalAssetID))
+		start = end
 	}
-	var inputs strings.Builder
-	for index := range inputPaths {
-		inputs.WriteString("[")
-		inputs.WriteString(strconv.Itoa(index))
-		inputs.WriteString(":v:0]")
+	return []byte(metadata.String())
+}
+
+func sequenceFilters(inputs []sequenceInput, clips []organization.SourceClip, hasAudio, padLast bool, profile rendering.Profile) string {
+	// Place the first picture of each clip on the same millisecond clock
+	// as its chapter. A/V concat alone advances by decoded packet duration,
+	// including AAC padding and fractional frame rounding at each cut.
+	var filters, videoInputs, audioInputs strings.Builder
+	var startMillis int64
+	for i, clip := range clips {
+		length := clip.OutMillis - clip.InMillis
+		fmt.Fprintf(&filters, "[%d:v:0]trim=start=%dms:end=%dms,settb=AVTB,setpts=PTS-STARTPTS+%d[v%d];",
+			i, clip.InMillis, clip.OutMillis, startMillis*1000, i)
+		fmt.Fprintf(&videoInputs, "[v%d]", i)
 		if hasAudio {
-			inputs.WriteString("[")
-			inputs.WriteString(strconv.Itoa(index))
-			inputs.WriteString(":a:0]")
+			stream := "a:0"
+			align := ""
+			if inputs[i].audioStreamIndex != nil {
+				stream = strconv.Itoa(*inputs[i].audioStreamIndex)
+				align = "aresample=async=1:first_pts=0,"
+			}
+			fmt.Fprintf(&filters, "[%d:%s]%satrim=start=%dms:end=%dms,asetpts=PTS-STARTPTS", i, stream, align, clip.InMillis, clip.OutMillis)
+			if padLast || i < len(clips)-1 {
+				fmt.Fprintf(&filters, ",apad=whole_dur=%dms", length)
+			}
+			fmt.Fprintf(&filters, "[a%d];", i)
+			fmt.Fprintf(&audioInputs, "[a%d]", i)
 		}
+		startMillis += length
 	}
-	concat := inputs.String() + "concat=n=" + strconv.Itoa(len(inputPaths)) + ":v=1:a=" + strconv.Itoa(boolInt(hasAudio)) + "[vcat]"
 	if hasAudio {
-		concat += "[acat]"
+		fmt.Fprintf(&filters, "%sconcat=n=%d:v=0:a=1[acat];", audioInputs.String(), len(clips))
 	}
-	scale := "[vcat]scale=" + strconv.Itoa(profile.MaxWidth) + ":" + strconv.Itoa(profile.MaxHeight) +
-		":force_original_aspect_ratio=decrease:force_divisible_by=2[v]"
-	arguments = append(arguments, "-filter_complex", concat+";"+scale, "-map", "[v]")
+	fmt.Fprintf(&filters, "%sinterleave=n=%d,scale=%d:%d:force_original_aspect_ratio=decrease:force_divisible_by=2[v]", videoInputs.String(), len(clips), profile.MaxWidth, profile.MaxHeight)
+	return filters.String()
+}
+
+func sequenceArguments(inputs []sequenceInput, clips []organization.SourceClip, chapterPath string, hasAudio, padLast bool, outputPath string, profile rendering.Profile) []string {
+	arguments := []string{"-hide_banner", "-nostdin", "-y"}
+	part := chapterPath == ""
+	for _, input := range inputs {
+		if part {
+			arguments = append(arguments, "-threads", "2")
+		}
+		if input.manifest {
+			arguments = append(arguments, "-f", "concat", "-safe", "0", "-protocol_whitelist", "file")
+		}
+		arguments = append(arguments, "-i", input.path)
+	}
+	if part {
+		arguments = append(arguments, "-map_chapters", "-1")
+	} else {
+		arguments = append(arguments, "-f", "ffmetadata", "-i", chapterPath, "-map_chapters", strconv.Itoa(len(inputs)))
+	}
+	arguments = append(arguments, "-filter_complex", sequenceFilters(inputs, clips, hasAudio, padLast, profile), "-map", "[v]", "-fps_mode:v", "vfr", "-enc_time_base:v", "1:1000000")
 	if hasAudio {
 		arguments = append(arguments, "-map", "[acat]")
 	} else {
 		arguments = append(arguments, "-an")
 	}
 	bitRate := strconv.Itoa(profile.TargetVideoBitRateKbps) + "k"
-	arguments = append(arguments,
-		"-c:v", profile.VideoEncoder, "-b:v", bitRate, "-maxrate", bitRate,
+	arguments = append(arguments, "-c:v", profile.VideoEncoder, "-b:v", bitRate, "-maxrate", bitRate,
 		"-bufsize", strconv.Itoa(profile.TargetVideoBitRateKbps*2)+"k", "-pix_fmt", profile.PixelFormat,
-	)
+		"-threads", strconv.Itoa(profile.ThreadCount), "-video_track_timescale", "1000000")
+	if part {
+		// Independent reorder windows can overlap when adjacent parts have
+		// different frame intervals. Keep decode and presentation clocks equal.
+		arguments = append(arguments, "-bf", "0")
+		if hasAudio {
+			arguments = append(arguments, "-c:a", "pcm_f32le", "-ar", "48000")
+		}
+		return append(arguments, "-f", "mov", outputPath)
+	}
 	if hasAudio {
 		arguments = append(arguments, "-c:a", profile.AudioEncoder, "-b:a", strconv.Itoa(profile.AudioBitRateKbps)+"k")
 	}
-	return append(arguments,
-		"-threads", strconv.Itoa(profile.ThreadCount), "-movflags", "+faststart", "-f", profile.Container, outputPath,
-	)
-}
-
-func boolInt(value bool) int {
-	if value {
-		return 1
-	}
-	return 0
+	return append(arguments, "-movflags", "+faststart+disable_chpl", "-f", profile.Container, outputPath)
 }

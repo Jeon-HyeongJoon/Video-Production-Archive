@@ -7,11 +7,105 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"go.yaml.in/yaml/v3"
 	"time"
 
+	"videoarchive/internal/core/organization"
 	"videoarchive/internal/core/security"
 	"videoarchive/internal/core/vocabulary"
 )
+
+// Requirement: CFG-017
+func TestControlValidatesTheSelectedClassificationFileBeforeStartup(t *testing.T) {
+	dir := t.TempDir()
+	base, err := os.ReadFile("../../../config.example.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	document := organization.DefaultClassificationYAML() + "\n# 이 작업장의 분류 설정\n"
+	name := filepath.Join(dir, "현장.yaml")
+	for _, tc := range []struct {
+		field, content string
+		valid          bool
+	}{
+		{"", "", true},
+		{"classification_rules_file: 현장.yaml", document, true},
+		{"classification_rules_file: 현장.yaml", "unexpected: yes", false},
+		{"classification_rules_file: 현장.yaml", "", false},
+		{"classification_rules_file: missing.yaml", document, false},
+		{"classification_rules_file:", document, false},
+		{"classification_rules_file: []", document, false},
+	} {
+		if err := os.WriteFile(name, []byte(tc.content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		configPath := filepath.Join(dir, "control.yaml")
+		if err := os.WriteFile(configPath, []byte(string(base)+"\n"+tc.field+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(configPath)
+		if tc.valid {
+			want := document
+			if tc.field == "" {
+				want = organization.DefaultClassificationYAML()
+			}
+			if err != nil || cfg.ClassificationRules == nil || cfg.ClassificationRules.YAML() != want {
+				t.Fatalf("%q: selected rules differ, err=%v", tc.field, err)
+			}
+		} else if !errors.Is(err, ErrInvalidConfiguration) {
+			t.Fatalf("invalid external file accepted: %q, err=%v", tc.field, err)
+		}
+	}
+	configPath := filepath.Join(dir, "control.yaml")
+	if err := os.WriteFile(configPath, []byte(string(base)+"\nclassification_rules_file: 현장.yaml\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		section, key string
+		value        int
+		terms        []string
+	}{
+		{"render", "recording_kbps", 7000, []string{"7000", "6000", "20000"}},
+		{"render", "vj_kbps", 8500, []string{"8500", "6000", "20000"}},
+		{"thresholds", "sequence_min_files", 1, []string{"1", "2"}},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			var rules map[string]any
+			if err := yaml.Unmarshal([]byte(document), &rules); err != nil {
+				t.Fatal(err)
+			}
+			rules[tc.section].(map[string]any)[tc.key] = tc.value
+			data, err := yaml.Marshal(rules)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(name, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			_, err = Load(configPath)
+			if !errors.Is(err, ErrInvalidConfiguration) {
+				t.Fatalf("expected a boot configuration error, got %v", err)
+			}
+			if !strings.Contains(err.Error(), name) {
+				t.Errorf("setting diagnostic is missing its file path %q: %v", name, err)
+			}
+			key := tc.section + "." + tc.key
+			_, hint, found := strings.Cut(err.Error(), key)
+			if !found {
+				t.Fatalf("setting diagnostic is missing %q: %v", key, err)
+			}
+			for _, term := range tc.terms {
+				if !strings.Contains(hint, term) {
+					t.Errorf("setting diagnostic is missing %q: %v", term, err)
+				}
+			}
+			if tc.key == "recording_kbps" && strings.Contains(err.Error(), "render.vj_kbps") {
+				t.Errorf("recording-only error also identifies the VJ setting: %v", err)
+			}
+		})
+	}
+}
 
 // Requirement: CFG-006
 func TestBootConfigurationStrictlyLoadsRuntimeDatabaseNetworkWorkersAndStorage(t *testing.T) {

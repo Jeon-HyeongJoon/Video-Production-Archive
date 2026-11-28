@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"videoarchive/internal/application/capability"
 
 	"videoarchive/internal/application/archiveorganization"
 	"videoarchive/internal/core/archivistruntime"
@@ -171,6 +172,7 @@ type Store interface {
 }
 
 type Service struct {
+	evidence capability.EvidenceSink
 	store    Store
 	hosts    *archivistruntime.HostRegistry
 	now      func() time.Time
@@ -367,7 +369,7 @@ func (service *Service) HandleRecallEvent(ctx context.Context, event RecallEvent
 	prompt := recallPrompt(event)
 	now := service.now().UTC()
 	record := TurnRecord{Turn: turn, Prompt: prompt, CreatedAt: now, UpdatedAt: now}
-	if err := service.store.CreateTurn(ctx, record); err != nil {
+	if err := service.createObservedSystemTurn(ctx, record, "archive.archivist.recall", event.ArchiveRunID, event.TriggerID); err != nil {
 		stored, loadErr := service.store.Turn(ctx, turnID)
 		if loadErr == nil && stored.Turn.SessionID == event.SessionID && stored.Turn.SubmittedBy == vocabulary.ActorSystem {
 			return stored, true, nil
@@ -449,7 +451,7 @@ func (service *Service) HandleAdvisoryEvent(ctx context.Context, event AdvisoryE
 	}
 	now := service.now().UTC()
 	record := TurnRecord{Check: event.Check, Turn: turn, Prompt: event.Prompt, CreatedAt: now, UpdatedAt: now}
-	if err := service.store.CreateTurn(ctx, record); err != nil {
+	if err := service.createObservedSystemTurn(ctx, record, "archive.archivist.advisory", event.SessionID, event.TriggerID); err != nil {
 		stored, loadErr := service.store.Turn(ctx, turnID)
 		if loadErr == nil && (event.Kind == AdvisoryNewDrive || stored.Turn.SessionID == event.SessionID) &&
 			stored.Turn.ToolPolicy.Effective() == advisoryPolicy(event.Kind) {
@@ -757,4 +759,14 @@ func (service *Service) ToolTurn(ctx context.Context, sessionID, turnID string) 
 		return archivistruntime.Turn{}, ErrInvalidRequest
 	}
 	return record.Turn, nil
+}
+
+func (service *Service) SetEvidenceSink(sink capability.EvidenceSink) { service.evidence = sink }
+func (service *Service) createObservedSystemTurn(ctx context.Context, record TurnRecord, name, target, trigger string) error {
+	return capability.Observe(ctx, service.evidence, capability.Input{Name: name, Version: 1,
+		Command:     command.Envelope{Actor: command.Actor{Type: vocabulary.ActorSystem, ID: "archivist-control"}, RequestedVia: "coordinator", TargetID: target},
+		Correlation: capability.Correlation{ArchivistCorrelation: capability.ArchivistCorrelation{SessionID: record.Turn.SessionID, TurnID: record.Turn.ID}, InputIDs: []string{trigger}},
+	}, service.now, func() (capability.Reference, error) {
+		return capability.Reference{ResultID: record.Turn.ID}, service.store.CreateTurn(ctx, record)
+	})
 }

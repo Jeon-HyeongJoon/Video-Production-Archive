@@ -69,6 +69,10 @@ func (runner *Runner) Output(ctx context.Context, executable string, arguments [
 }
 
 func (runner *Runner) RunStreams(ctx context.Context, executable string, arguments []string, output, diagnostic io.Writer) error {
+	return runner.RunStreamsInDir(ctx, "", executable, arguments, output, diagnostic)
+}
+
+func (runner *Runner) RunStreamsInDir(ctx context.Context, dir, executable string, arguments []string, output, diagnostic io.Writer) error {
 	boundary, ok := execution.ProcessContextFrom(ctx)
 	if runner == nil || runner.root == nil || !ok || strings.TrimSpace(executable) == "" {
 		return errors.New("process log execution boundary is invalid")
@@ -98,6 +102,7 @@ func (runner *Runner) RunStreams(ctx context.Context, executable string, argumen
 	}
 	writer := newBoundedWriter(file, runner.policy.MaxFileBytes, runner.policy.TailBytes)
 	command := exec.CommandContext(ctx, executable, append([]string(nil), arguments...)...)
+	command.Dir = dir
 	stdout := io.Writer(streamWriter{target: writer, label: "stdout"})
 	if boundary.Operation == execution.OperationTranscribeAudio {
 		stdout = io.Discard

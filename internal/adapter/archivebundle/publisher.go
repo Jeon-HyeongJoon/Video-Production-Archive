@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"videoarchive/internal/core/archive"
+	"videoarchive/internal/core/mediaanalysis"
 	"videoarchive/internal/core/vocabulary"
 )
 
@@ -40,29 +41,31 @@ type FileSource struct {
 }
 
 type SourceReference struct {
-	OriginalAssetID      string    `json:"original_asset_id"`
-	OriginalName         string    `json:"original_name"`
-	RelativePath         string    `json:"relative_path"`
-	Checksum             string    `json:"checksum"`
-	DurationMillis       int64     `json:"duration_millis"`
-	SourceCreatedAt      time.Time `json:"source_created_at,omitempty"`
-	SizeBytes            int64     `json:"size_bytes,omitempty"`
-	Container            string    `json:"container,omitempty"`
-	BitRateBPS           int64     `json:"bitrate_bps,omitempty"`
-	VideoCodec           string    `json:"video_codec,omitempty"`
-	VideoProfile         string    `json:"video_profile,omitempty"`
-	Width                int       `json:"width,omitempty"`
-	Height               int       `json:"height,omitempty"`
-	FrameRateNumerator   int64     `json:"frame_rate_numerator,omitempty"`
-	FrameRateDenominator int64     `json:"frame_rate_denominator,omitempty"`
-	VideoPixelFormat     string    `json:"video_pixel_format,omitempty"`
-	VideoBitRateBPS      int64     `json:"video_bitrate_bps,omitempty"`
-	AudioCodec           string    `json:"audio_codec,omitempty"`
-	AudioProfile         string    `json:"audio_profile,omitempty"`
-	AudioBitRateBPS      int64     `json:"audio_bitrate_bps,omitempty"`
-	AudioSampleRateHz    int       `json:"audio_sample_rate_hz,omitempty"`
-	AudioChannels        int       `json:"audio_channels,omitempty"`
-	AudioChannelLayout   string    `json:"audio_channel_layout,omitempty"`
+	SpeechAssessment     *mediaanalysis.SpeechAssessment `json:"speech_assessment,omitempty"`
+	InspectionID         string                          `json:"inspection_id,omitempty"`
+	OriginalAssetID      string                          `json:"original_asset_id"`
+	OriginalName         string                          `json:"original_name"`
+	RelativePath         string                          `json:"relative_path"`
+	Checksum             string                          `json:"checksum"`
+	DurationMillis       int64                           `json:"duration_millis"`
+	SourceCreatedAt      time.Time                       `json:"source_created_at,omitempty"`
+	SizeBytes            int64                           `json:"size_bytes,omitempty"`
+	Container            string                          `json:"container,omitempty"`
+	BitRateBPS           int64                           `json:"bitrate_bps,omitempty"`
+	VideoCodec           string                          `json:"video_codec,omitempty"`
+	VideoProfile         string                          `json:"video_profile,omitempty"`
+	Width                int                             `json:"width,omitempty"`
+	Height               int                             `json:"height,omitempty"`
+	FrameRateNumerator   int64                           `json:"frame_rate_numerator,omitempty"`
+	FrameRateDenominator int64                           `json:"frame_rate_denominator,omitempty"`
+	VideoPixelFormat     string                          `json:"video_pixel_format,omitempty"`
+	VideoBitRateBPS      int64                           `json:"video_bitrate_bps,omitempty"`
+	AudioCodec           string                          `json:"audio_codec,omitempty"`
+	AudioProfile         string                          `json:"audio_profile,omitempty"`
+	AudioBitRateBPS      int64                           `json:"audio_bitrate_bps,omitempty"`
+	AudioSampleRateHz    int                             `json:"audio_sample_rate_hz,omitempty"`
+	AudioChannels        int                             `json:"audio_channels,omitempty"`
+	AudioChannelLayout   string                          `json:"audio_channel_layout,omitempty"`
 }
 
 type Package struct {
@@ -115,12 +118,13 @@ type RevisionRequest struct {
 }
 
 type currentDocument struct {
-	PackageID        string                       `json:"package_id"`
-	LayoutVersion    archive.PackageLayoutVersion `json:"layout_version,omitempty"`
-	Revision         uint64                       `json:"revision"`
-	State            archive.PackageState         `json:"state"`
-	ManifestDigest   string                       `json:"manifest_digest"`
-	packageDirectory string                       `json:"-"`
+	PackageID         string                       `json:"package_id"`
+	LayoutVersion     archive.PackageLayoutVersion `json:"layout_version,omitempty"`
+	Revision          uint64                       `json:"revision"`
+	State             archive.PackageState         `json:"state"`
+	ManifestDigest    string                       `json:"manifest_digest"`
+	packageDirectory  string                       `json:"-"`
+	eventMetadataPath string
 }
 
 type Metadata struct {
@@ -145,8 +149,9 @@ type Metadata struct {
 }
 
 type Publisher struct {
-	source  *archive.StorageRoot
-	archive *archive.StorageRoot
+	source             *archive.StorageRoot
+	archive            *archive.StorageRoot
+	beforeEventReplace func(string) error
 }
 
 var (
@@ -162,6 +167,10 @@ func NewPublisher(sourceRoot, archiveRoot *archive.StorageRoot) (*Publisher, err
 }
 
 func (publisher *Publisher) PublishInitial(request InitialRequest) (Package, error) {
+	return publisher.publishInitialTree(request, false)
+}
+
+func (publisher *Publisher) publishInitialTree(request InitialRequest, undated bool) (Package, error) {
 	request.PackageID = strings.TrimSpace(request.PackageID)
 	request.WorkspaceDriveID = strings.TrimSpace(request.WorkspaceDriveID)
 	request.DecisionID = strings.TrimSpace(request.DecisionID)
@@ -185,6 +194,10 @@ func (publisher *Publisher) PublishInitial(request InitialRequest) (Package, err
 	presentation, err := archive.PresentPackage(request.PackageID, request.MediaFolder, originalNames)
 	if err != nil {
 		return Package{}, ErrInvalidRequest
+	}
+	if undated {
+		presentation.PackageDirectory = path.Join("packages", request.PackageID)
+		presentation.VideoFileName = "video.mp4"
 	}
 	if _, err := publisher.readCurrent(request.PackageID); err == nil {
 		return Package{}, ErrPackageExists
@@ -256,16 +269,20 @@ func (publisher *Publisher) Commit(packageID string, evidence archive.CommitEvid
 	if err != nil {
 		return Package{}, err
 	}
-	if current.State != archive.PackageStored || evidence.PackageID != packageID || evidence.PackageRevision != current.Revision ||
+	if current.LayoutVersion == archive.PackageLayoutEventFolder {
+		// The event manifest hashes the state-bearing channel document.
+		// A two-copy confirmation needs its own coordinated publication.
+		return Package{}, ErrPackageState
+	}
+	if current.State != archive.PackageStored || (evidence.LayoutVersion != 0 && evidence.LayoutVersion != current.LayoutVersion) ||
+		evidence.PackageID != packageID || evidence.PackageRevision != current.Revision ||
 		evidence.ManifestDigest != current.ManifestDigest || archive.ValidateCommit(evidence) != nil {
 		return Package{}, ErrPackageState
 	}
 	current.State = archive.PackageCommitted
 	if current.LayoutVersion == archive.PackageLayoutCompactResultFolder {
-		if err := publisher.commitCompact(current); err != nil {
-			return Package{}, err
-		}
-		return publisher.loadPackage(current), nil
+		// This layout is settled by CommitReplica under both package locks.
+		return Package{}, ErrPackageState
 	}
 	if err := publisher.writeCurrent(current); err != nil {
 		return Package{}, err
@@ -289,6 +306,10 @@ func (publisher *Publisher) Current(packageID string) (Package, error) {
 	if err != nil {
 		return Package{}, err
 	}
+	if current.LayoutVersion == archive.PackageLayoutEventFolder {
+		channel, err := InspectEventChannel(publisher.archive, current.packageDirectory, packageID)
+		return channel.Package, err
+	}
 	return publisher.loadPackage(current), nil
 }
 
@@ -300,6 +321,11 @@ func (publisher *Publisher) ReviseStored(request RevisionRequest) (Package, erro
 		return Package{}, err
 	}
 	switch current.LayoutVersion {
+	case archive.PackageLayoutEventFolder:
+		if request.ExpectedMetadataPath != "" && request.ExpectedMetadataPath != current.eventMetadataPath {
+			return Package{}, ErrLayoutPathMismatch
+		}
+		return publisher.reviseEvent(request, current.packageDirectory)
 	case archive.PackageLayoutCompactResultFolder:
 		return publisher.ReviseCompact(request)
 	case archive.PackageLayoutFlatResultFolder:
@@ -556,6 +582,17 @@ func (publisher *Publisher) readCurrent(packageID string) (currentDocument, erro
 	var err error
 	selected := ""
 	for _, candidate := range directories {
+		if path.Base(candidate) == candidate {
+			if event, _, eventErr := readEventManifest(publisher.archive, candidate); eventErr == nil {
+				for _, ref := range event.Channels {
+					if ref.PackageID == packageID {
+						// Read the public revision under the event rules in Current or
+						// ReviseStored. Its document can be mid-replacement on restart.
+						return currentDocument{PackageID: packageID, LayoutVersion: event.Layout, ManifestDigest: ref.Digest, packageDirectory: candidate, eventMetadataPath: path.Join(candidate, ref.MetadataFile)}, nil
+					}
+				}
+			}
+		}
 		payload, err = publisher.archive.ReadFile(path.Join(candidate, CompactPackageDocumentName))
 		if err == nil {
 			var document CompactDocument

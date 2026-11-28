@@ -4,21 +4,23 @@
 // when their panel opens.
 
 import { html, useState } from "../lib.js";
-import { label, stageSignal, stateSignal, finishedSteps, formatCount, formatPercent, shortTime, clockTime, dateOnly, mediaDuration, itemProgressText, mutation, newID } from "../core.js";
+import { label, stageSignal, stateSignal, finishedSteps, formatCount, formatPercent, shortTime, clockTime, dateOnly, mediaDuration, itemProgressText, inspectionPhaseText, mutation, newID } from "../core.js";
 import {
-  ui, stale, refresh, jobOf, jobDetail, jobMedia, jobLane, workOf, workText, linkedFolder, completion, folderProblem, isRunning, openNewWork, driveName,
+  ui, mutationsLocked, refresh, jobOf, jobDetail, jobMedia, jobLane, workOf, workDetail, fixedWorkScopeText, workText, workTitle, linkedFolder, completion, folderProblem, isRunning, openNewWork, driveName,
 } from "../store.js";
 import { route, go } from "../router.js";
 import { StatusIcon, Chevron, Swap, Meter, Fold, Crumbs, Fact, Empty, Skeleton, useLinger } from "../ui.js";
 import { StatusLine, titleShared } from "./drive.js";
 
-const LANE = { fault: ["실패", "fault"], decide: ["직접 확인 필요", "decide"], work: ["처리 중", "work"], resource: ["작업 PC 여유 대기", "work"], queue: ["시작 대기", "idle"], done: ["완료", "done"] };
+const LANE = { fault: ["실패", "fault"], decide: ["직접 확인 필요", "decide"], work: ["처리 중", "work"], resource: ["작업 PC 여유 대기", "idle"], paused: ["일시 정지", "idle"], queue: ["시작 대기", "idle"], done: ["완료", "done"] };
 
 export function laneText(job) {
   const lane = jobLane(job) || "done";
   const work = workOf(job.job_id);
   if (lane === "fault" && work?.state === "FAILED") return workText(work);
   if (lane === "decide") return job.wait_reason ? `${label("wait", job.wait_reason)} 필요` : "직접 확인 필요";
+  if (lane === "resource" && job.wait_reason) return `${label("wait", job.wait_reason)} 대기`;
+  if (job.step_state === "CANCELLED") return "취소됨";
   return LANE[lane]?.[0] || label("step", job.step_state);
 }
 
@@ -45,17 +47,35 @@ function mediaRate(value) {
   return value >= 1_000_000 ? `${(value / 1_000_000).toFixed(value >= 10_000_000 ? 1 : 2)} Mbps` : `${Math.round(value / 1000)} kbps`;
 }
 
+function SpeechEvidence({ item }) {
+  const s = item.speech_assessment;
+  if (!s) return html`<small>음성 판정 미기록</small>`;
+  const decision = { TRANSCRIBE: "전사 대상", SKIP: "전사 제외", REVIEW: "확인 필요" }[s.decision] || s.decision;
+  const seconds = (ms) => `${(ms / 1000).toLocaleString("ko-KR", { maximumFractionDigits: 3 })}초`;
+  return html`<details class="speech-evidence">
+    <summary>음성 판정 · ${decision}</summary>
+    <div>사유 · ${s.reason}</div>
+    <div>분석 · ${s.method}${s.model_sha256 ? html`<div>모델 SHA-256 · <code>${s.model_sha256}</code></div>` : null}</div>
+    <div>분석 구간 ${formatCount(s.windows)}개 · ${seconds(s.analyzed_millis)} / 원본 ${seconds(item.duration_millis)}</div>
+    <div>발화 ${seconds(s.speech_millis)} · 음악 ${seconds(s.music_millis)} · 군중 ${seconds(s.crowd_millis)}</div>
+    <div>저장된 발화 구간 · ${formatCount(s.speech_range_count)}개</div>
+    ${s.first_speech_millis != null ? html`<div>첫 발화 · ${seconds(s.first_speech_millis)}</div>` : null}
+    ${s.stream_index >= 0 ? html`<div>오디오 스트림 · ${s.stream_index}</div>` : null}
+  </details>`;
+}
+
 // MediaTable lists one Job's source videos: the person-facing date and name
 // first, then length, size and technical facts.
 export function MediaTable({ items }) {
   if (!items.length) return html`<${Empty} text="연결된 영상 정보 없음" />`;
+  const showSpeech = items.some((item) => item.speech_assessment);
   return html`<div class="video-table" role="table">
     <div class="media-row media-head" role="row">${["원본", "길이 · 용량", "기술정보", "Profile"].map((text) => html`<span role="columnheader" key=${text}>${text}</span>`)}</div>
     ${items.map((item) => {
       const video = [item.container, item.video_codec, item.width && item.height ? `${item.width}×${item.height}` : "", mediaRate(item.video_bitrate_bps || item.bitrate_bps)].filter(Boolean).join(" · ") || "—";
       const audio = [item.audio_codec, item.audio_sample_rate_hz ? `${Math.round(item.audio_sample_rate_hz / 1000)} kHz` : "", item.audio_channels ? `${item.audio_channels}ch` : ""].filter(Boolean).join(" · ") || "—";
       return html`<div class="media-row video-row" role="row" key=${item.original_asset_id} data-asset-id=${item.original_asset_id}>
-        <span><b>${mediaDate(item.source_created_at)} · ${item.original_name || "이름 없음"}</b><small title=${item.relative_path || ""}>${item.relative_path || "—"}</small></span>
+        <div class="media-origin"><b>${mediaDate(item.source_created_at)} · ${item.original_name || "이름 없음"}</b><small title=${item.relative_path || ""}>${item.relative_path || "—"}</small>${showSpeech ? html`<${SpeechEvidence} item=${item} />` : null}</div>
         <span><b class="num">${mediaDuration(item.duration_millis)}</b><small class="num">${mediaBytes(item.size_bytes)}</small></span>
         <span><b>${video}</b><small>${audio}</small></span>
         <span title=${item.profile_reference || ""}><span>${item.profile_reference || "—"}</span></span>
@@ -113,7 +133,7 @@ function ProblemAction({ linked }) {
     openNewWork(linked.drive.workspace_drive_id, [linked.folder.folder], linked.drive.archive_storage_id || "");
     go("#/create");
   };
-  return html`<button type="button" class="btn" data-action="redo" disabled=${isRunning(linked.drive) || stale.value} title=${isRunning(linked.drive) ? "현재 작업이 끝나면 다시 처리할 수 있음" : ""} onClick=${redo}>이 폴더 다시 처리</button>`;
+  return html`<button type="button" class="btn" data-action="redo" disabled=${isRunning(linked.drive) || mutationsLocked.value} title=${isRunning(linked.drive) ? "현재 작업이 끝나면 다시 처리할 수 있음" : ""} onClick=${redo}>이 폴더 다시 처리</button>`;
 }
 
 function stepLine(step) {
@@ -140,8 +160,27 @@ function FailureEvidence({ items }) {
   </details>`;
 }
 
+function ObservedIntervals({ step }) {
+  const rows = step.observed_intervals || [];
+  if (!rows.length) return step.state === "FAILED" && !step.failure_evidence?.length
+    ? html`<small class="step-evidence">실패 원인과 시도별 시각이 기록되지 않았습니다.</small>` : null;
+  return html`<details class="step-evidence"><summary>대기·실행 이력</summary>
+    <ol>${rows.map((row) => html`<li key=${row.evidence_id}>
+      <time>${clockTime(row.observed_at, true)}</time><span>${label("step", row.state)}
+      ${row.wait_reason && label("wait", row.wait_reason)}
+      ${row.event === "StepRetryScheduled" && " · 재시도 대기"}
+      ${row.fencing_token ? ` · 실행 토큰 ${row.fencing_token}` : ""}
+      ${row.elapsed_millis != null ? ` · ${(row.elapsed_millis / 1000).toLocaleString("ko-KR")}초` : ""}
+      ${row.cause_code && html`<small>${row.cause_code}</small>`}
+      ${row.verification_references?.map((ref) => html`<small key=${ref}>${ref}</small>`)}</span>
+    </li>`)}</ol></details>`;
+}
+
 function progressEvidenceLine(evidence) {
   const update = evidence.update || {};
+  if (update.operation === "INSPECT_MEDIA" && update.inspection_phase) {
+    return `${inspectionPhaseText(update.inspection_phase)} · 원본 ${update.input_index}/${update.input_count}`;
+  }
   if (["CHECKING_INPUTS", "EXECUTING", "CHECKING_OUTPUTS"].includes(update.status)) return label("progress", update.status);
   const input = update.input_index ? `입력 ${update.input_index}/${update.input_count} · ` : "";
   if (update.status === "OUTPUT_POSITION") return `${input}출력 위치 ${mediaDuration(update.output_millis)}`;
@@ -176,6 +215,9 @@ export function JobScreen({ id }) {
   }
   const lane = jobLane(summary) || "done";
   const linked = linkedFolder(id);
+  const runID = summary.template_name === "archive-intake-inspection" && route.value.query.get("run");
+  const parent = runID ? workDetail(runID).value : null;
+  const inspectionRun = parent?.children?.some((child) => child.role === "INSPECTION" && child.job.job_id === id) ? parent.summary : null;
   const steps = detail?.steps || [];
   const timeline = detail?.timeline || [];
   const cancellable = !finishedSteps.has(summary.step_state);
@@ -198,6 +240,7 @@ export function JobScreen({ id }) {
   };
   const crumbs = [["작업", "#/jobs"]];
   if (linked?.drive.archive_run_id) crumbs.push([driveName(linked.drive), `#/runs/${encodeURIComponent(linked.drive.archive_run_id)}`]);
+  if (inspectionRun) crumbs.push([workTitle(inspectionRun), `#/runs/${encodeURIComponent(runID)}`]);
   crumbs.push([title]);
   return [
     html`<${Crumbs} key="crumbs" items=${crumbs} />`,
@@ -208,12 +251,12 @@ export function JobScreen({ id }) {
       </div>
       <div class="page-actions">
         <${ProblemAction} linked=${linked} />
-        ${cancellable && !confirming ? html`<button type="button" class="btn danger" id="cancel-job" data-action="cancel" disabled=${stale.value} onClick=${() => { ui.cancelConfirm.value = id; }}>작업 취소…</button>` : null}
+        ${cancellable && !confirming ? html`<button type="button" class="btn danger" id="cancel-job" data-action="cancel" disabled=${mutationsLocked.value} onClick=${() => { ui.cancelConfirm.value = id; }}>작업 취소…</button>` : null}
       </div>
     </div>`,
     html`<${Fold} key="confirm" open=${confirming}>
       <div class="confirm"><span>작업 취소 확인 · 대기 중인 단계는 바로 취소하고, 실행 중인 단계는 정리한 뒤 취소합니다</span>
-        <button type="button" class="btn danger-solid" id="cancel-job-confirm" data-action="cancel-confirm" disabled=${pending || stale.value} onClick=${cancel}>${pending ? "요청 보냄…" : "취소 확정"}</button>
+        <button type="button" class="btn danger-solid" id="cancel-job-confirm" data-action="cancel-confirm" disabled=${pending || mutationsLocked.value} onClick=${cancel}>${pending ? "요청 보냄…" : "취소 확정"}</button>
         <button type="button" class="btn" onClick=${() => { ui.cancelConfirm.value = ""; }}>돌아가기</button>
       </div>
     <//>`,
@@ -226,7 +269,7 @@ export function JobScreen({ id }) {
       <${Fact} label="작업 PC" value=${summary.worker_id || "배정 없음"} />
       <${Fact} label="현재 단계" value=${label("stage", summary.current_step_id)} />
       <${Fact} label="최근" value=${shortTime(summary.last_event_at)} />
-      <${Fact} label="원본 위치" value=${linked ? `${driveName(linked.drive)} / ${linked.folder.folder}` : "—"} />
+      <${Fact} label=${inspectionRun ? "선택한 폴더" : "원본 위치"} value=${inspectionRun ? fixedWorkScopeText(inspectionRun) : linked ? `${driveName(linked.drive)} / ${linked.folder.folder}` : "—"} />
     </div></section>`,
     html`<section key="steps" class="panel" id="job-steps" aria-label="처리 과정">
       <div class="panel-toolbar"><b>처리 과정</b><span class="muted num">${steps.length}</span></div>
@@ -238,6 +281,7 @@ export function JobScreen({ id }) {
             <${StatusIcon} kind=${kind} /><span><b>${label("stage", step.id)}</b><small class="stage-state">${stepLine(step)}</small>${step.items && html`<small class="item-progress">${itemProgressText(step.items)}</small>`}</span>
             ${step.state === "RUNNING" ? html`<${Meter} value=${step.progress || 0} label="진행" />` : html`<span></span>`}
             <${ProgressEvidence} items=${step.progress_evidence || []} omitted=${step.progress_history_omitted} />
+            <${ObservedIntervals} step=${step} />
             <${FailureEvidence} items=${step.failure_evidence || []} />
           </li>`;
         }) : html`<${Empty} text=${answer.error ? "상세 조회 실패" : answer.value === undefined ? "불러오는 중" : "단계 없음"} />`}

@@ -110,7 +110,7 @@ func TestPinnedListingHoldsAMissingEndCutWithItsInspectionEvidence(t *testing.T)
 		files = append(files, worker.MediaFileObservation{FileName: name, RelativePath: v.RelativePath, SizeBytes: uint64(v.Inspection.SizeBytes)})
 		inputs = append(inputs, v)
 	}
-	ctx := InspectListing(worker.StorageObservation{DiscoveryRevision: 7, DiscoveryState: vocabulary.FolderDiscoveryReady, Folders: []worker.MediaFolderObservation{{Folder: folder, VideoCount: 3, Videos: files}}})[folder]
+	ctx := InspectListing("W", worker.StorageObservation{DiscoveryRevision: 7, DiscoveryState: vocabulary.FolderDiscoveryReady, Folders: []worker.MediaFolderObservation{{Folder: folder, VideoCount: 3, Videos: files}}})[folder]
 	policy := DefaultPolicy()
 	policy.Version = DrivePolicyVersion
 	for _, remaining := range [][]Input{inputs[1:], inputs[:2]} {

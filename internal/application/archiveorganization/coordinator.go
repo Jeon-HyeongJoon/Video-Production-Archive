@@ -51,17 +51,18 @@ type MediaAnalyzer interface {
 }
 
 type Request struct {
-	PolicyVersion     uint32
-	Contexts          map[string]organization.EventContext
-	ArchiveRunID      string
-	IdempotencyKey    string
-	InputRevision     uint64
-	FolderScope       organization.FolderScope
-	Session           *appintake.SessionAccess
-	ArchiveStorageID  string
-	ActorID           string
-	StartedAt         time.Time
-	ExecutionPriority resource.ExecutionPriority
+	ClassificationRulesYAML string
+	PolicyVersion           uint32
+	Contexts                map[string]organization.EventContext
+	ArchiveRunID            string
+	IdempotencyKey          string
+	InputRevision           uint64
+	FolderScope             organization.FolderScope
+	Session                 *appintake.SessionAccess
+	ArchiveStorageID        string
+	ActorID                 string
+	StartedAt               time.Time
+	ExecutionPriority       resource.ExecutionPriority
 }
 
 type Result struct {
@@ -224,6 +225,13 @@ func (coordinator *Coordinator) settleFolders(ctx context.Context, request Reque
 	policy := organization.DefaultPolicy()
 	if request.PolicyVersion != 0 {
 		policy.Version = request.PolicyVersion
+	}
+	if request.ClassificationRulesYAML != "" {
+		rules, err := organization.ParseClassificationRules([]byte(request.ClassificationRulesYAML))
+		if err != nil || policy.Version != organization.DrivePolicyVersion {
+			return Result{}, errors.Join(ErrInvalidRequest, err)
+		}
+		policy.Rules = rules
 	}
 	originals := make(organization.CameraOriginalIndex)
 	for _, inputs := range folderInputs {
@@ -417,7 +425,8 @@ func firstWorkerSpec(archiveRunID, jobID, templateName, sourceStorageID, working
 			audio = input.Inspection.AudioStreams[0]
 		}
 		inputs = append(inputs, execution.InputReference{
-			OriginalAssetID: input.OriginalAssetID, OriginalName: path.Base(input.RelativePath), InspectionID: input.Inspection.ID,
+			SpeechAssessment: input.Inspection.SpeechAssessment,
+			OriginalAssetID:  input.OriginalAssetID, OriginalName: path.Base(input.RelativePath), InspectionID: input.Inspection.ID,
 			StorageID: sourceStorageID, RelativePath: input.RelativePath, Checksum: input.Inspection.OriginalChecksum,
 			DurationMillis: input.Inspection.DurationMillis, VideoDurationMillis: video.DurationMillis, SourceCreatedAt: input.Inspection.ContainerCreatedAt,
 			SourceSizeBytes: input.Inspection.SizeBytes, SourceContainer: strings.Join(input.Inspection.Containers, ","),
@@ -438,6 +447,13 @@ func firstWorkerSpec(archiveRunID, jobID, templateName, sourceStorageID, working
 		SelectedProfileReference: decision.ProfileReference,
 		TranscriptionEligible:    organization.TranscriptionEligible(decision, true),
 		SourceInputs:             append([]execution.InputReference(nil), inputs...),
+	}
+	if plans := decision.OccasionOutputs(); len(plans) > 0 {
+		parameters.OccasionID = decision.Placement.ID
+		parameters.OccasionMetadataPaths = make(map[string]string, len(plans))
+		for _, output := range plans {
+			parameters.OccasionMetadataPaths[output.OriginalAssetID] = path.Join(output.Directory, output.Metadata)
+		}
 	}
 	var stepID string
 	var operation execution.Operation

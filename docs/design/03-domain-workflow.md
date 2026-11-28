@@ -24,21 +24,27 @@
 
 Audio Extraction은 versioned Profile로 원본 자산에서 STT 입력용 WAV/PCM 16-bit little-endian, 16kHz, mono `AudioArtifact`를 만든다. FFmpeg는 해석 완료된 입력 경로를 인수 배열로 받고 임시 출력을 검증한 뒤에만 게시하며, 원본 자산·Profile·처리기·Worker provenance를 남긴다. 실제 Windows FFmpeg와 대표 영상 검증은 장비 제공 전까지 acceptance 계획으로 둔다. `AUD-001~003`
 
-Transcription은 경로가 아니라 provenance가 완전한 `AudioArtifact`를 입력으로 받는다. versioned STT Profile은 모델 식별자·언어·thread 상한을 고정하고, `whisper.cpp` Adapter는 해석 완료된 모델·오디오 경로를 인수 배열로 실행한다. 긴 PCM 입력은 전체를 한 subprocess에 맡기지 않고 무음 구간의 가운데를 우선 경계로 삼아 제한 길이 청크로 나눈다. 제한 구간 안에 충분한 무음이 없으면 가장 조용한 관측 창을 경계로 정하고 문장 손실을 줄이는 문맥 겹침을 준다. whisper.cpp는 같은 WAV에 시작점과 길이를 지정해 실행하므로 각 응답의 시각은 원본 시작 기준 millisecond다. Adapter는 먼저 각 구간을 실제 읽은 PCM 표본의 시간 범위와 교차시킨다. 교집합이 비어 있으면 제외하고 나머지는 중앙점으로 청크 소유자를 정해 순번과 비중첩을 검증한 뒤 host 정보와 실제 모델 경로를 제거한 정규 Transcript JSON만 게시한다. Transcript는 공통 파일 생애주기와 provenance는 Artifact에서, 검색 가능한 언어·전역 시간 구간 의미는 전용 구조에서 소유한다. 실제 Windows 모델·대표 한국어 음성 검증은 장비 제공 전까지 acceptance 계획으로 둔다. `TRN-001~003`
+Transcription은 경로가 아니라 provenance가 완전한 `AudioArtifact`를 입력으로 받는다. versioned STT Profile은 모델 식별자·언어·thread 상한을 고정하고, `whisper.cpp` Adapter는 해석 완료된 모델·오디오 경로를 인수 배열로 실행한다. 긴 PCM 입력은 전체를 한 subprocess에 맡기지 않고 무음 구간의 가운데를 우선 경계로 삼아 제한 길이 청크로 나눈다. 제한 구간 안에 충분한 무음이 없으면 가장 조용한 관측 창을 경계로 정하고 문장 손실을 줄이는 문맥 겹침을 준다. whisper.cpp는 같은 WAV에 시작점과 길이를 지정해 실행하므로 각 응답의 시각은 원본 시작 기준 millisecond다. Adapter는 먼저 각 구간을 실제 읽은 PCM 표본의 시간 범위와 교차시킨다. 범위 안의 단일 시각과 문구는 별도로 보존한다. 양의 길이 구간은 PCM과 겹치는 부분의 중앙점으로 청크 소유자를 정해 순번과 비중첩을 검증한 뒤 host 정보와 실제 모델 경로를 제거한 정규 Transcript JSON만 게시한다. Transcript는 공통 파일 생애주기와 provenance는 Artifact에서, 검색 가능한 언어·전역 시간 구간 의미는 전용 구조에서 소유한다. 실제 Windows 모델·대표 한국어 음성 검증은 장비 제공 전까지 acceptance 계획으로 둔다. `TRN-001~003`
 
 다중 청크 전사가 중단되면 검증을 마친 청크의 언어와 정규 구간을 목적지 Storage의 staging에 보존한다. 새 실행 토큰은 같은 게시 대상에서 입력 AudioArtifact와 실측 입력·모델 SHA-256, 처리기 버전, 전체 STT Profile, 전체 청크의 논리·처리 경계 및 정규화 버전을 대조한다. 청크 순번·내용에 묶인 SHA-256이 맞으면 해당 범위를 완료 처리하고 손상되거나 없는 기록은 엔진으로 다시 처리한다. 등록 StorageRoot 안에서 임시 파일을 원자 이동하고 정식 Transcript 게시 후 해당 대상의 청크 기록을 정리한다. 청크 기록은 검색·게시 대상에서 제외한다. `TRN-010`
 
-게시 직후 Worker는 `transcript-quality@v1` 결정 규칙으로 Transcript의 구간 길이와 문자 밀도를 평가한다. 15초를 넘는 구간은 `SEGMENT_TOO_LONG`, 5초 이상 결과에서 초당 문자 수가 1 미만이면 `LOW_TEXT_DENSITY`이며 하나라도 있으면 `REVIEW_RECOMMENDED`다. 판정은 policy reference, 전체 길이, 구간 수, 문자 수와 함께 transcript Step 출력 기록에 저장한다. 이는 사람이 확인한 ContentReview가 아니고 STT 성공이나 Job 완료를 되돌리지 않으며, 화면의 별도 확인 필요 신호만 만든다. `TRN-007`
+게시 직후 Worker는 `transcript-quality@v2` 결정 규칙으로 Transcript의 구간 길이와 문자 밀도를 평가한다. 15초를 넘는 구간은 `SEGMENT_TOO_LONG`, 5초 이상 결과에서 초당 문자 수가 1 미만이면 `LOW_TEXT_DENSITY`이며 하나라도 있으면 `REVIEW_RECOMMENDED`다. 단일 시각으로만 인식한 문구와 같은 문구가 연속 세 구간 이상 나타나는 경우도 검토 대상으로 기록한다. 기존 v1 영수증은 당시 판정으로 읽는다. 판정은 policy reference, 전체 길이, 구간 수, 문자 수와 함께 transcript Step 출력 기록에 저장한다. 이는 사람이 확인한 ContentReview가 아니고 STT 성공이나 Job 완료를 되돌리지 않으며, 화면의 별도 확인 필요 신호만 만든다. `TRN-007`
+
+판독할 수 없는 문구가 따로 보존된 결과에는 `transcript-quality@v3`의 `UNDECODABLE_TEXT` 사유와 원본 시각을 기록한다. 정상 구간의 품질과 기존 v1·v2 판정은 해당 정책으로 읽는다. `TRN-013`
 
 게시된 Transcript는 OriginalAsset별 SQLite 카탈로그에 추가 전용으로 저장한다. 전사 검색은 각 원본 자산의 가장 최근 Transcript만 사용하고 일치한 segment의 OriginalAsset ID, Transcript ID와 start/end millisecond를 반환해 영상 타임코드 이동을 지원한다. 아티팩트 경로는 검색 결과 계약에 포함하지 않는다. `TRN-004`, `CAT-003`
 
-Subtitle은 Transcript의 해석 결과를 바꾸지 않고 같은 언어·순서·millisecond 구간을 versioned SRT Profile로 직렬화한 별도 Artifact다. 자막 파일 Adapter는 등록 Storage root 안에서 임시 SRT를 다시 읽어 바이트를 검증하고 같은 디렉터리로 원자 이동한 뒤 checksum·Transcript·Profile·처리기·Worker provenance를 남긴다. `SUB-001~002`
+Subtitle은 Transcript에서 양의 길이 구간의 언어·순서·millisecond 시각을 versioned SRT Profile로 직렬화한 별도 Artifact다. 자막 파일 Adapter는 등록 Storage root 안에서 임시 SRT를 다시 읽어 바이트를 검증하고 같은 디렉터리로 원자 이동한 뒤 checksum·Transcript·Profile·처리기·Worker provenance를 남긴다. `SUB-001~002`
 
 Summary는 Transcript와 분리된 리비전 대상 Artifact subtype이다. Summary ID와 리비전, 작성 주체(HUMAN 또는 ARCHIVIST), 정규화된 요약 text·키워드, Transcript 범위 안의 비중첩 시간 챕터를 가진다. AI를 사용할 수 없을 때도 사람이 같은 구조를 작성할 수 있으며 파일 Adapter는 등록 Storage root의 임시 JSON을 검증한 뒤 게시한다. SQLite에는 저장된 Transcript를 참조하는 Summary 리비전만 추가 전용으로 보존한다. 사람 검수는 Summary를 수정하지 않고 존재하는 ID와 리비전을 가리키는 ContentReview로 추가하며, 가장 큰 고유 Event 저장 순번을 현재 결정으로 투영한다. `SUM-001~003`, `REV-001~002`
 
 Rendering은 versioned Profile만 실행한다. v1 `archive-event-1080p`는 호환성을 우선한 H.264/AAC MP4, 최대 1920×1080, 짝수 크기, 제한된 thread 수를 사용한다. FFmpeg는 인수 배열로 실행하고 같은 출력 디렉터리의 임시 파일을 검증한 뒤 원자적으로 게시하며, 게시된 파일의 checksum과 Profile·처리기·Worker를 Rendition provenance에 기록한다. 실제 Windows FFmpeg 검증 전까지 하드웨어 encoder는 허용 목록에 넣지 않는다. `RND-001~003`
 
 QC는 렌더 요청값을 그대로 신뢰하지 않는다. 게시 파일을 ffprobe와 SHA-256으로 다시 관찰한 `OutputObservation`을 원본 `MediaInspection`, 렌더 Profile 및 Rendition과 비교한다. decodable·checksum·크기·container·video codec·해상도·길이와 원본의 오디오 유무가 요구하는 audio codec 검사가 모두 통과한 `QCAssessment`만 PASSED다. 원본에 오디오가 있으면 AAC를, 없으면 오디오 스트림 부재를 기대값으로 보존한다. ffprobe가 MOV 계열 공통 형식명을 반환하면 QC는 식별 가능한 `major_brand`로 MP4·QuickTime·3GP·3G2를 구분한다. 브랜드를 식별할 수 없는 관찰은 기존 형식 목록을 보존한다. 이 평가는 다음 단계에서 provenance를 가진 `QCReport` sidecar로 게시한다. `QCT-001~002`
+
+원본 검사 기록의 `method=FFPROBE_STREAM_HEADERS`는 컨테이너와 스트림 헤더를 읽었다는 근거다. 렌더 중의 임시 파일 검사도 헤더와 바이트를 확인한다. QC는 보관 대상 파일에 FFmpeg를 한 번 실행해 모든 영상·오디오 스트림을 끝까지 디코딩한다. 원본을 그대로 보관하면 그 파일이 검사 대상이다. 렌더 경로에서는 원본 기술정보를 다시 전체 디코딩하지 않는다. `QCT-006`
+
+완료한 QC의 `DECODABLE.actual=FULL_AV_DECODE_COMPLETED`와 Step 출력 기록의 `verification://full-av-decode/<평가 ID>/<대상 SHA-256>`가 전체 검사 근거다. 중간 패킷을 디코더가 거부하면 `QC_CHECK_FAILED`의 해당 항목에 `INVALID_MEDIA_DATA`가 남는다. 종료 코드와 설정된 Worker의 process log는 같은 실패 시도에서 조회한다. 취소는 중단으로 기록하며 디코더 실행 장애와 완료를 확인할 수 없는 실행은 `QC_DECODE_EXECUTION_FAILED`로 보고한다. 과거 평가의 `DECODABLE.actual=true`와 검사 방식이 비어 있는 기록으로는 전체 디코딩 여부를 확인할 수 없다.
 
 Catalog는 파일을 이동하거나 경로를 검색 키로 사용하지 않는다. 사람 또는 Archivist가 작성한 제목·설명·키워드는 OriginalAsset별 추가 전용 `CatalogRecord` 리비전으로 남긴다. 자산 검색은 최신 CatalogRecord와 최신 MediaInspection을 결합해 text·video codec·길이 조건을 적용하며 OriginalAsset 콘텐츠 정체성을 반환한다. 전사 검색은 별도 segment hit 모델로 최신 Transcript의 timecode를 반환한다. `CAT-001~003`
 
@@ -178,7 +184,7 @@ inspect_inputs → register_original_assets
 2단계 Command: stored recording → audio → transcript → subtitle → package revision → archive_catalog
 ```
 
-SOURCE_MEDIA 원본은 이동하거나 이름을 바꾸지 않는다. 1단계 Folder Job은 검사·분류·렌더·QC·보관만 포함하고 STT를 넣지 않는다. 1단계에 실행 가능한 작업이 없을 때만 별도 2단계 Command가 보관됨 녹화영상 중 원본 기술정보에 오디오가 있는 대상에 오디오·STT·자막·패키지 추가를 만든다. 무음 영상·소스 시퀀스·HOLD는 STT 대상에서 제외하고, HOLD만 게이트의 남은 실행 작업에서도 제외한다. 사람 또는 Archivist의 분류는 최신 입력 revision을 고정한 새 OrganizationDecision으로 기록한다. 요구사항: `ORG-007`, `PIP-007~009`, `APP-002`, `MCP-004~005`
+SOURCE_MEDIA 원본은 이동하거나 이름을 바꾸지 않는다. 1단계 Folder Job은 검사·분류·렌더·QC·보관만 포함하고 STT를 넣지 않는다. 1단계 실행이 끝나면 별도 2단계 Command가 발화를 확인한 게시 영상에 오디오·STT·자막·패키지 개정을 연결한다. 발화를 포함한 VJ 합본도 한 결과 영상으로 다룬다. 발화 제외·검토 판정은 그 이유를 남기고, HOLD는 게이트의 남은 실행 작업에서도 제외한다. 사람 또는 Archivist의 분류는 최신 입력 revision을 고정한 새 OrganizationDecision으로 기록한다. 요구사항: `ORG-007`, `PIP-007~009`, `APP-002`, `MCP-004~005`
 
 ## 7. 사람 개입
 

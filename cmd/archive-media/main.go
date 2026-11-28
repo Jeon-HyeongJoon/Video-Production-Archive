@@ -87,6 +87,8 @@ func run(ctx context.Context, arguments []string, stdin io.Reader, stdout, stder
 		return 0
 	case "operations":
 		return writeOperations(stdout)
+	case "preservation":
+		return runPreservation(ctx, arguments[1:], stdout, stderr)
 	case "check":
 		return runMediaCheck(arguments[1:], stdout, stderr)
 	case "runner":
@@ -365,5 +367,5 @@ func writeCommandError(writer io.Writer, code string, err error) {
 }
 
 func writeUsage(writer io.Writer) {
-	fmt.Fprintln(writer, "usage: archive-media <operations|check|execute|inspect|render|sequence|qc|package|audio|transcribe|subtitle|transcript-text|package-revise|catalog [publish|verify|rebuild]|runner|version>")
+	fmt.Fprintln(writer, "usage: archive-media <operations|check|execute|inspect|render|sequence|qc|package|audio|transcribe|subtitle|transcript-text|package-revise|catalog [publish|verify|rebuild]|preservation [review|apply]|runner|version>")
 }

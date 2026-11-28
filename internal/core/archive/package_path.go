@@ -36,6 +36,30 @@ type PackagePresentation struct {
 	PackageDirectory string
 }
 
+// OccasionVideoPath resolves the video paired with a v4 channel document.
+// Both names must be direct children of the same archive-root event folder.
+func OccasionVideoPath(metadata string) (string, bool) {
+	directory, name, found := strings.Cut(metadata, "/")
+	stem, ok := strings.CutSuffix(name, ".json")
+	direct := func(value string) bool {
+		first, _, _ := strings.Cut(value, ".")
+		return first != "" && len(value) <= 255 && !windowsReservedName(first) && strings.TrimSpace(value) == value &&
+			!strings.HasSuffix(value, ".") && !strings.ContainsAny(value, `<>:"/\|?*`) && strings.IndexFunc(value, func(r rune) bool { return r < 32 }) < 0
+	}
+	if !found || !ok || !direct(directory) || !direct(name) {
+		return "", false
+	}
+	switch strings.ToLower(directory) {
+	case "packages", "catalog", "staging", "archive-catalog.csv":
+		return "", false
+	}
+	switch strings.ToLower(stem) {
+	case "", "event", "metadata", "current":
+		return "", false
+	}
+	return path.Join(directory, stem+".mp4"), true
+}
+
 // FlatPackagePreview describes the human-visible part of the compact layout
 // before inspection has produced the immutable package identity and decided
 // whether multiple source videos stay separate or become one sequence.

@@ -144,6 +144,9 @@ func (handler *WorkerLifecycleHandler) progress(
 		parameters.Update.Operation != step.ExecutionSpec.Operation {
 		return command.Change{}, ErrInvalidWorkerLifecycle
 	}
+	if parameters.Update.Status == execution.ProgressInspecting && len(step.ExecutionSpec.Parameters.FolderIDs) == 0 {
+		return command.Change{}, ErrInvalidWorkerLifecycle
+	}
 	if count := len(step.ProgressEvidence); count > 0 {
 		previous := step.ProgressEvidence[count-1]
 		if previous.FencingToken == parameters.FencingToken {
@@ -156,6 +159,13 @@ func (handler *WorkerLifecycleHandler) progress(
 				next.InputCount != prior.InputCount || next.InputIndex < prior.InputIndex ||
 				(next.InputIndex == prior.InputIndex && (next.ChunkCount != prior.ChunkCount || next.ChunkIndex < prior.ChunkIndex || next.OutputMillis < prior.OutputMillis))) {
 				return command.Change{}, ErrInvalidWorkerLifecycle
+			}
+			if prior.Status == execution.ProgressInspecting && !next.Status.IsPhase() {
+				if next.Status != execution.ProgressInspecting ||
+					next.SpeechRequired < prior.SpeechRequired || next.SpeechSkipped < prior.SpeechSkipped || next.SpeechReview < prior.SpeechReview ||
+					(next.InputIndex == prior.InputIndex && (next.InspectionPhase == prior.InspectionPhase || next.InspectionPhase == execution.InspectionOriginalCheck)) {
+					return command.Change{}, ErrInvalidWorkerLifecycle
+				}
 			}
 		}
 	}
@@ -210,7 +220,7 @@ func (handler *WorkerLifecycleHandler) start(
 	state.Revision = snapshot.Revision + 1
 	return stateChange(envelope, state, "StepStarted", map[string]any{
 		"step_id": step.Workflow.ID, "fencing_token": parameters.FencingToken,
-	})
+	}, step.Observation(envelope.CommandID, "StepStarted", now))
 }
 
 func (handler *WorkerLifecycleHandler) settle(
@@ -284,7 +294,7 @@ func (handler *WorkerLifecycleHandler) settle(
 			WorkerID: envelope.Actor.ID, FencingToken: parameters.FencingToken,
 			FailureClass: parameters.FailureClass, WaitReason: parameters.WaitReason,
 			WaitTargetStorageID: step.WaitTargetStorageID,
-			ErrorClass:          step.ErrorClass, CauseCode: safeFailureCode(parameters.CauseCode, step.ErrorClass),
+			ErrorClass:          step.ErrorClass, CauseCode: safeFailureCode(parameters.CauseCode, "CAUSE_UNOBSERVED"),
 			Summary: safeFailureSummary(parameters.ErrorSummary), ProcessExitCode: cloneExitCode(parameters.ProcessExitCode),
 			LogReference: safeFailureLogReference(parameters.LogReference), ProcessLog: processLog, ObservedAt: now,
 			ResultingState: step.Workflow.State,
@@ -309,7 +319,10 @@ func (handler *WorkerLifecycleHandler) settle(
 		step.LogReference = step.FailureEvidence[len(step.FailureEvidence)-1].LogReference
 	}
 	step.LastEventAt = now
-	activateNextReadyStep(&state, now)
+	observations := []StepObservation{step.Observation(envelope.CommandID, eventType, now)}
+	if ready := activateNextReadyStep(&state, now); ready != nil && ready.ExecutorKind == vocabulary.ExecutorWorker {
+		observations = append(observations, ready.Observation(envelope.CommandID, "StepReady", now))
+	}
 	state.Revision = snapshot.Revision + 1
 	payload := map[string]any{
 		"step_id": step.Workflow.ID, "fencing_token": parameters.FencingToken,
@@ -318,7 +331,7 @@ func (handler *WorkerLifecycleHandler) settle(
 	if !parameters.Success {
 		payload["failure_evidence"] = step.FailureEvidence[len(step.FailureEvidence)-1]
 	}
-	return stateChange(envelope, state, eventType, payload)
+	return stateChange(envelope, state, eventType, payload, observations...)
 }
 
 func matchesFailedQC(spec *execution.StepExecutionSpec, failure *qc.Failure) bool {
@@ -465,8 +478,10 @@ func (handler *WorkerLifecycleHandler) settleCancellation(
 	if partial {
 		step.ErrorClass = "CANCELLATION_PARTIAL"
 	}
+	observations := []StepObservation{step.Observation(envelope.CommandID, "StepAssignmentCancelled", now)}
 	for index := range state.Steps {
 		candidate := &state.Steps[index]
+		wasReserved := candidate.Workflow.State == workflow.Reserved
 		switch candidate.Workflow.State {
 		case workflow.Queued, workflow.Waiting, workflow.Reserved:
 			if err := candidate.Workflow.Transition(workflow.Cancelled); err != nil {
@@ -474,6 +489,13 @@ func (handler *WorkerLifecycleHandler) settleCancellation(
 			}
 			candidate.Workflow.ExecutionLease = nil
 			candidate.LastEventAt = now
+			if candidate.ExecutorKind == vocabulary.ExecutorWorker {
+				event := "StepCancelled"
+				if wasReserved {
+					event = "StepAssignmentCancelled"
+				}
+				observations = append(observations, candidate.Observation(envelope.CommandID, event, now))
+			}
 		}
 	}
 	state.CurrentStepID = step.Workflow.ID
@@ -486,7 +508,7 @@ func (handler *WorkerLifecycleHandler) settleCancellation(
 		"step_id": step.Workflow.ID, "cancellation_id": parameters.CancellationID,
 		"fencing_token": parameters.FencingToken, "cleanup_confirmed": parameters.CleanupConfirmed,
 		"external_effect_references": append([]string(nil), parameters.ExternalEffectReferences...),
-	})
+	}, observations...)
 }
 
 func (handler *WorkerLifecycleHandler) recover(
@@ -520,10 +542,11 @@ func (handler *WorkerLifecycleHandler) recover(
 	default:
 		return command.Change{}, ErrUnsupportedType
 	}
+	observation := step.Observation(envelope.CommandID, eventType, now)
 	step.WorkerID = ""
 	step.LastEventAt = now
 	state.Revision = snapshot.Revision + 1
-	return stateChange(envelope, state, eventType, map[string]any{"step_id": step.Workflow.ID})
+	return stateChange(envelope, state, eventType, map[string]any{"step_id": step.Workflow.ID}, observation)
 }
 
 func workerStepState(
@@ -602,7 +625,7 @@ func materializeDependentExecutionSpecs(state *State) error {
 	return nil
 }
 
-func activateNextReadyStep(state *State, now time.Time) {
+func activateNextReadyStep(state *State, now time.Time) *Step {
 	steps := make(map[string]*workflow.Step, len(state.Steps))
 	for index := range state.Steps {
 		steps[state.Steps[index].Workflow.ID] = &state.Steps[index].Workflow
@@ -610,11 +633,13 @@ func activateNextReadyStep(state *State, now time.Time) {
 	for index := range state.Steps {
 		step := &state.Steps[index]
 		if step.Workflow.State == workflow.Queued && step.Workflow.Ready(steps) {
+			state.CurrentStepID = step.Workflow.ID
 			if step.ReadyAt.IsZero() {
 				step.ReadyAt = now
+				return step
 			}
-			state.CurrentStepID = step.Workflow.ID
-			return
+			break
 		}
 	}
+	return nil
 }

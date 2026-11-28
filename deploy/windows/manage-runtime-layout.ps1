@@ -92,6 +92,12 @@ if ([string]::IsNullOrWhiteSpace($SourceDirectory) -or -not (Test-Path -LiteralP
 }
 
 $binaryNames = @("archive-control.exe", "archive-media.exe", "archive-codex.exe", "archivist-host.exe", "archive-tray.exe", "archive-secret.exe")
+$releaseFiles = @($binaryNames)
+foreach ($name in @("classificationcheck.exe", "classification-v4.yaml", "classification.example.yaml")) {
+    if (Test-Path -LiteralPath (Join-Path $SourceDirectory $name) -PathType Leaf) {
+        $releaseFiles += $name
+    }
+}
 $releaseDirectory = Join-Path $layout.releases $Revision
 $stagingDirectory = "$releaseDirectory.partial"
 if ((Test-Path -LiteralPath $releaseDirectory) -or (Test-Path -LiteralPath $stagingDirectory)) {
@@ -105,16 +111,16 @@ foreach ($binaryName in $binaryNames) {
 }
 New-Item -ItemType Directory -Path $stagingDirectory | Out-Null
 
-$files = foreach ($binaryName in $binaryNames) {
-    $source = Join-Path $SourceDirectory $binaryName
-    $target = Join-Path $stagingDirectory $binaryName
+$files = foreach ($name in $releaseFiles) {
+    $source = Join-Path $SourceDirectory $name
+    $target = Join-Path $stagingDirectory $name
     Copy-Item -LiteralPath $source -Destination $target
     $sourceHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant()
     $targetHash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($sourceHash -ne $targetHash) {
-        throw "Release copy verification failed: $binaryName"
+        throw "Release copy verification failed: $name"
     }
-    [pscustomobject]@{ name = $binaryName; sha256 = $targetHash }
+    [pscustomobject]@{ name = $name; sha256 = $targetHash }
 }
 
 $stagedManifest = Join-Path $stagingDirectory "release.json"

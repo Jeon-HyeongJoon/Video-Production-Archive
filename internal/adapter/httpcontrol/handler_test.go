@@ -347,6 +347,13 @@ func TestWorkspaceShowsStructuredStepProgressEvidenceOnlyOnDisclosure(t *testing
 	})
 }
 
+// Requirement: DSH-058
+func TestWorkspaceShowsFoldersBeforeSlowProjectionsAndTracksInspection(t *testing.T) {
+	testControlHTTPScene(t, sceneStageOne, func(t *testing.T, handler http.Handler) {
+		assertArchiveWorkspaceScript(t, handler, "check_archive_workspace_inspection.py")
+	})
+}
+
 // Requirement: DSH-045
 func TestWorkspaceDisclosesSanitizedFailureDetailAndAvailabilityOnlyOnDemand(t *testing.T) {
 	testControlHTTPWorkspace(t, func(t *testing.T, handler http.Handler) {
@@ -749,6 +756,8 @@ func assertArchiveWorkspaceScript(t *testing.T, handler http.Handler, script str
 	command := exec.CommandContext(renderContext, python, append([]string{filepath.Join("testdata", script), server.URL}, arguments...)...)
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("check Archive Workspace surface with %s: %v\n%s\nrun `make visual-deps` before the test", script, err, output)
+	} else if len(output) > 0 {
+		t.Logf("%s", output)
 	}
 }
 
@@ -1143,6 +1152,11 @@ func newArchiveIntakeWorkspaceSceneFixture(t *testing.T, scene archiveWorkspaceS
 		latest:   map[string]organization.OrganizationDecision{"ready": ready, "render": render, "hold": hold, "source": source},
 		receipts: make(map[string]organization.OrganizationDecision),
 	}
+}
+
+// The deterministic scene provides both read surfaces from the same in-memory fixture.
+func (workspace *archiveIntakeWorkspaceFixture) FolderInventory(ctx context.Context) ([]archiveintakeworkspace.DriveView, error) {
+	return workspace.Projection(ctx)
 }
 
 func (workspace *archiveIntakeWorkspaceFixture) Projection(context.Context) ([]archiveintakeworkspace.DriveView, error) {

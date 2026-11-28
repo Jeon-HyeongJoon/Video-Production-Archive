@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 
 	"videoarchive/internal/core/archive"
@@ -13,6 +14,7 @@ import (
 )
 
 var (
+	ErrNoTimedCues     = errors.New("transcript has no subtitle intervals and requires timing review")
 	ErrInvalidProfile  = errors.New("subtitle profile is incomplete or invalid")
 	ErrInvalidSubtitle = errors.New("subtitle does not match its transcript provenance")
 )
@@ -51,9 +53,10 @@ func NewSubtitle(artifact archive.Artifact, profile Profile, transcript transcri
 	if err != nil {
 		return Subtitle{}, err
 	}
-	if transcript.Validate() != nil || artifact.ValidateDerived() != nil ||
+	if len(transcript.Content.Segments) == 0 || transcript.Validate() != nil || artifact.ValidateDerived() != nil ||
 		artifact.Origin.ProcessingKind != vocabulary.ProcessingSTT ||
 		artifact.Origin.OriginalAssetID != transcript.Artifact.Origin.OriginalAssetID ||
+		artifact.Origin.InputTimelineID != transcript.Artifact.Origin.InputTimelineID || !slices.Equal(artifact.Origin.RootOriginalAssetIDs, transcript.Artifact.Origin.RootOriginalAssetIDs) ||
 		artifact.Origin.ProfileVersion != normalizedProfile.Reference() ||
 		!reflect.DeepEqual(artifact.Origin.InputArtifactIDs, []string{transcript.Artifact.ID}) {
 		return Subtitle{}, ErrInvalidSubtitle

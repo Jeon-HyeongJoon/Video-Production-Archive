@@ -41,7 +41,26 @@ with sync_playwright() as playwright:
     job_media = page.locator("#job-media")
     expect(job_media).to_have_attribute("data-open", "false")
     expect(job_media.locator(".video-row")).to_have_count(0)
+
+    def measured_job(route):
+        response = route.fetch()
+        payload = response.json()
+        first = next(item for item in payload["data"] if item["original_asset_id"] == "ASSET-C0001")
+        first["speech_assessment"] = {
+            "decision": "TRANSCRIBE", "reason": "SPEECH_DETECTED", "method": "fixture@1", "model_sha256": "f" * 64,
+            "stream_index": 1, "windows": 64, "analyzed_millis": 61200, "speech_millis": 1920, "music_millis": 40320,
+            "crowd_millis": 960, "first_speech_millis": 58240, "speech_range_count": 1,
+        }
+        route.fulfill(response=response, json=payload)
+
+    page.route("**/api/v1/jobs/JOB-SOURCE/media", measured_job)
     job_media.locator(".media-toggle").click()
     expect(job_media.locator(".video-row")).to_have_count(2)
     assert len(media_requests) == 2, f"Job detail did not load its own disclosure: {media_requests}"
+    speech = job_media.locator('[data-asset-id="ASSET-C0001"] .speech-evidence')
+    speech.locator("summary").click()
+    for fact in ["전사 대상", "SPEECH_DETECTED", "fixture@1", "f" * 64, "64개", "61.2초", "발화 1.92초", "음악 40.32초", "군중 0.96초", "저장된 발화 구간 · 1개", "첫 발화 · 58.24초", "오디오 스트림 · 1"]:
+        expect(speech).to_contain_text(fact)
+    expect(job_media.locator('[data-asset-id="ASSET-C0002"] .speech-evidence')).to_have_count(0)
+    expect(job_media.locator('[data-asset-id="ASSET-C0002"]')).to_contain_text("음성 판정 미기록")
     browser.close()

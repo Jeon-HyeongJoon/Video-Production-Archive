@@ -20,6 +20,7 @@ import (
 	"videoarchive/internal/application/archivework"
 	"videoarchive/internal/application/archiveworkspace"
 	"videoarchive/internal/application/archivistcontrol"
+	"videoarchive/internal/application/capability"
 	"videoarchive/internal/application/systemstatus"
 	"videoarchive/internal/application/workdiagnostics"
 	"videoarchive/internal/application/workrecovery"
@@ -120,6 +121,7 @@ type WorkReader interface {
 }
 
 type Configuration struct {
+	Evidence              capability.EvidenceSink
 	Work                  WorkReader
 	Archivists            ArchivistRuntime
 	Catalog               CatalogReader
@@ -136,6 +138,7 @@ type Configuration struct {
 }
 
 type Handler struct {
+	evidence              capability.EvidenceSink
 	work                  WorkReader
 	archivists            ArchivistRuntime
 	catalog               CatalogReader
@@ -166,6 +169,7 @@ func New(configuration Configuration) (*Handler, error) {
 		return nil, errors.New("MCP adapter configuration is incomplete")
 	}
 	handler := &Handler{
+		evidence:   configuration.Evidence,
 		work:       configuration.Work,
 		archivists: configuration.Archivists, catalog: configuration.Catalog,
 		archiveWorkspace: configuration.ArchiveWorkspace, commands: configuration.Commands,
@@ -238,6 +242,8 @@ func (handler *Handler) tools(writer http.ResponseWriter, _ *http.Request) {
 }
 
 type callRequest struct {
+	invocation     *capability.Invocation
+	reference      capability.Reference
 	SessionID      string          `json:"session_id"`
 	TurnID         string          `json:"turn_id"`
 	FencingToken   uint64          `json:"fencing_token"`
@@ -276,6 +282,32 @@ func (handler *Handler) call(writer http.ResponseWriter, request *http.Request) 
 		payload.Tool != ToolOrganizationHoldClassify && payload.Tool != ToolArchiveRunStart && payload.Tool != ToolArchiveTranscriptionStart {
 		writeError(writer, http.StatusNotFound, "MCP_CAPABILITY_NOT_FOUND")
 		return
+	}
+	if handler.evidence != nil && payload.ToolCallID != "" {
+		c := capability.Correlation{ArchivistCorrelation: capability.ArchivistCorrelation{
+			HostID: hostID, SessionID: payload.SessionID, TurnID: payload.TurnID, ToolCallID: payload.ToolCallID,
+		}}
+		target := payload.TurnID
+		if ref := turn.WorkReference; ref != nil {
+			target = ref.WorkID
+			if ref.Kind == archivistruntime.WorkJob {
+				c.JobID = ref.WorkID
+			}
+		}
+		if selection := turn.DriveSelection; selection != nil {
+			c.WorkerID = selection.WorkerID
+			c.WorkspaceDriveIDs = []string{selection.WorkspaceDriveID}
+		}
+		payload.invocation, err = capability.Begin(request.Context(), handler.evidence, capability.Input{
+			Name: payload.Tool, Version: 1, Correlation: c,
+			Command: command.Envelope{CommandID: payload.CommandID, TargetID: target, RequestedVia: "mcp",
+				Actor: command.Actor{Type: command.ArchivistActor, ID: "archivist:" + payload.SessionID}},
+		}, time.Now)
+		if err != nil {
+			writeError(writer, http.StatusInternalServerError, "MCP_EVIDENCE_UNAVAILABLE")
+			return
+		}
+		writer.Header().Set("X-Capability-Run-ID", payload.invocation.RunID())
 	}
 	if policy == archivistruntime.ToolPolicyDiagnostic && !diagnosticToolAllowed(payload.Tool) {
 		handler.failTool(writer, request, payload, http.StatusForbidden, "MCP_DIAGNOSTIC_POLICY_DENIED", "")
@@ -338,9 +370,33 @@ func (handler *Handler) call(writer http.ResponseWriter, request *http.Request) 
 }
 
 func (handler *Handler) recordCall(ctx context.Context, call callRequest, targetID, state, resultCode string) error {
-	return handler.archivists.RecordToolCall(ctx, call.SessionID, call.TurnID, archivistcontrol.ToolCallProjection{
+	err := handler.archivists.RecordToolCall(ctx, call.SessionID, call.TurnID, archivistcontrol.ToolCallProjection{
 		ID: call.ToolCallID, ToolName: call.Tool, TargetID: targetID, State: state, ResultCode: resultCode,
 	})
+	if call.invocation == nil || (state == "RUNNING" && err == nil) {
+		return err
+	}
+	var cause error
+	switch {
+	case err != nil:
+		cause = &command.ExecutionFailure{Code: "MCP_TOOL_CALL_RECORD_FAILED", Message: err.Error()}
+	case state == "FAILED":
+		cause = &command.ExecutionFailure{Code: resultCode, Message: resultCode}
+	default:
+		// The durable tool call is the receipt even when a read returns no objects.
+		if call.reference.ResultID == "" {
+			call.reference.ResultID = call.ToolCallID
+		}
+	}
+	return errors.Join(err, call.invocation.Finish(ctx, targetID, call.reference, cause))
+}
+
+func (handler *Handler) completeTool(writer http.ResponseWriter, ctx context.Context, call callRequest, target, state string) bool {
+	if err := handler.recordCall(context.WithoutCancel(ctx), call, target, state, ""); err != nil {
+		writeError(writer, http.StatusInternalServerError, "MCP_TOOL_CALL_RECORD_FAILED")
+		return false
+	}
+	return true
 }
 
 func (handler *Handler) failTool(writer http.ResponseWriter, request *http.Request, call callRequest, status int, code, targetID string) {
@@ -383,7 +439,9 @@ func (handler *Handler) getWorkReference(writer http.ResponseWriter, request *ht
 	}
 	reference, err := handler.archivists.TurnWorkReference(request.Context(), call.SessionID, call.TurnID)
 	if errors.Is(err, archivistcontrol.ErrWorkReferenceNotBound) {
-		_ = handler.recordCall(request.Context(), call, "", "COMPLETED", "")
+		if !handler.completeTool(writer, request.Context(), call, "", "COMPLETED") {
+			return
+		}
 		writeJSON(writer, http.StatusOK, map[string]any{"data": map[string]any{"bound": false}})
 		return
 	}
@@ -395,7 +453,9 @@ func (handler *Handler) getWorkReference(writer http.ResponseWriter, request *ht
 		}
 		return
 	}
-	_ = handler.recordCall(request.Context(), call, reference.WorkID, "COMPLETED", "")
+	if !handler.completeTool(writer, request.Context(), call, reference.WorkID, "COMPLETED") {
+		return
+	}
 	writeJSON(writer, http.StatusOK, map[string]any{"data": struct {
 		Bound bool `json:"bound"`
 		archivistruntime.WorkReference
@@ -440,7 +500,10 @@ func (handler *Handler) getWorkDiagnostics(writer http.ResponseWriter, request *
 		handler.failTool(writer, request, call, http.StatusConflict, "MCP_WORK_DIAGNOSTICS_UNAVAILABLE", reference.WorkID)
 		return
 	}
-	_ = handler.recordCall(request.Context(), call, reference.WorkID, "COMPLETED", "")
+	call.reference.ResultID = diagnostic.Fingerprint
+	if !handler.completeTool(writer, request.Context(), call, reference.WorkID, "COMPLETED") {
+		return
+	}
 	writeJSON(writer, http.StatusOK, map[string]any{"data": workdiagnostics.Sanitize(diagnostic)})
 }
 
@@ -465,7 +528,10 @@ func (handler *Handler) getWorkFailureEvidence(writer http.ResponseWriter, reque
 		handler.failTool(writer, request, call, http.StatusNotFound, "MCP_FAILURE_EVIDENCE_NOT_FOUND", reference.WorkID)
 		return
 	}
-	_ = handler.recordCall(request.Context(), call, reference.WorkID, "COMPLETED", "")
+	call.reference = capability.Reference{ResultID: detail.EvidenceID, JobID: detail.JobID, StepID: detail.StepID}
+	if !handler.completeTool(writer, request.Context(), call, reference.WorkID, "COMPLETED") {
+		return
+	}
 	writeJSON(writer, http.StatusOK, map[string]any{"data": workdiagnostics.SanitizeFailureDetail(detail)})
 }
 
@@ -475,10 +541,41 @@ func (handler *Handler) getSystemStatus(writer http.ResponseWriter, request *htt
 		return
 	}
 	var input struct {
-		View string `json:"view"`
+		View     string `json:"view"`
+		RunID    string `json:"run_id"`
+		TargetID string `json:"target_id"`
 	}
-	if len(call.Input) != 0 && (!decodeToolInput(call.Input, &input) || (input.View != "" && input.View != "failed_work")) {
+	if len(call.Input) != 0 && (!decodeToolInput(call.Input, &input) || (input.View != "" && input.View != "failed_work" && input.View != "capability_run" && input.View != "capability_target") || (input.View == "capability_run") != (input.RunID != "") || (input.View == "capability_target") != (input.TargetID != "") || len(input.RunID) > 192 || len(input.TargetID) > 192) {
 		handler.failTool(writer, request, call, http.StatusBadRequest, "MCP_INPUT_INVALID", "")
+		return
+	}
+	if input.View == "capability_run" || input.View == "capability_target" {
+		reader, ok := handler.systemStatus.(interface {
+			CapabilityRun(context.Context, string) ([]capability.Evidence, error)
+			CapabilityTarget(context.Context, string) ([]capability.Evidence, error)
+		})
+		if !ok {
+			handler.failTool(writer, request, call, http.StatusServiceUnavailable, "MCP_CAPABILITY_HISTORY_UNAVAILABLE", input.RunID)
+			return
+		}
+		read, id := reader.CapabilityRun, input.RunID
+		if input.View == "capability_target" {
+			read, id = reader.CapabilityTarget, input.TargetID
+		}
+		entries, err := read(request.Context(), id)
+		if err != nil {
+			handler.failTool(writer, request, call, http.StatusInternalServerError, "MCP_CAPABILITY_HISTORY_UNAVAILABLE", input.RunID)
+			return
+		}
+		if len(entries) == 0 && input.View == "capability_run" {
+			handler.failTool(writer, request, call, http.StatusNotFound, "MCP_CAPABILITY_RUN_NOT_FOUND", input.RunID)
+			return
+		}
+		call.reference.ResultID = id
+		if !handler.completeTool(writer, request.Context(), call, id, "COMPLETED") {
+			return
+		}
+		writeJSON(writer, http.StatusOK, map[string]any{"data": entries})
 		return
 	}
 	snapshot, err := handler.systemStatus.Snapshot(request.Context())
@@ -486,7 +583,9 @@ func (handler *Handler) getSystemStatus(writer http.ResponseWriter, request *htt
 		handler.failTool(writer, request, call, http.StatusInternalServerError, "MCP_SYSTEM_STATUS_UNAVAILABLE", "")
 		return
 	}
-	_ = handler.recordCall(request.Context(), call, "", "COMPLETED", "")
+	if !handler.completeTool(writer, request.Context(), call, "", "COMPLETED") {
+		return
+	}
 	if input.View == "failed_work" {
 		writeJSON(writer, http.StatusOK, map[string]any{"data": failedWorkOverview(snapshot)})
 		return
@@ -564,7 +663,15 @@ func (handler *Handler) applyWorkRecovery(writer http.ResponseWriter, request *h
 		handler.failTool(writer, request, call, status, code, input.JobID)
 		return
 	}
-	_ = handler.recordCall(request.Context(), call, input.JobID, "COMPLETED", "")
+	call.reference = capability.Reference{ResultID: result.Command.CommandID, JobID: input.JobID, StepID: input.StepID, VerificationReferences: []string{result.Diagnostic.Fingerprint}}
+	if result.RecoveryEvidence.EvidenceID != "" {
+		call.reference.ResultID = result.RecoveryEvidence.EvidenceID
+	} else if result.RecoveryJobID != "" {
+		call.reference.ResultID = result.RecoveryJobID
+	}
+	if !handler.completeTool(writer, request.Context(), call, input.JobID, "COMPLETED") {
+		return
+	}
 	writeJSON(writer, http.StatusOK, map[string]any{"data": result})
 }
 
@@ -633,7 +740,9 @@ func (handler *Handler) searchArchiveIntakeCandidates(writer http.ResponseWriter
 			"matched_folders": folders, "archive_storage_candidates": archives,
 		})
 	}
-	_ = handler.recordCall(request.Context(), call, "", "COMPLETED", "")
+	if !handler.completeTool(writer, request.Context(), call, "", "COMPLETED") {
+		return
+	}
 	writeJSON(writer, http.StatusOK, map[string]any{"data": map[string]any{"drives": result}})
 }
 
@@ -670,7 +779,9 @@ func (handler *Handler) selectArchiveIntakeSource(writer http.ResponseWriter, re
 			_ = access.Root.Close()
 		}
 	}
-	_ = handler.recordCall(request.Context(), call, sessionID, "COMPLETED", "")
+	if !handler.completeTool(writer, request.Context(), call, sessionID, "COMPLETED") {
+		return
+	}
 	writeJSON(writer, http.StatusOK, map[string]any{"data": map[string]any{
 		"intake_session_id": sessionID, "workspace_drive_id": input.WorkspaceDriveID,
 		"candidate_revision": input.ExpectedCandidateRevision,
@@ -748,7 +859,9 @@ func (handler *Handler) pinArchiveIntakeSelection(writer http.ResponseWriter, re
 		return
 	}
 	runID := stableToolTarget("ARCHIVE-RUN", call.SessionID, call.TurnID, strings.Join(selection.FolderIDs, "\x00"))
-	_ = handler.recordCall(request.Context(), call, drive.WorkspaceDriveID, "COMPLETED", "")
+	if !handler.completeTool(writer, request.Context(), call, drive.WorkspaceDriveID, "COMPLETED") {
+		return
+	}
 	writeJSON(writer, http.StatusOK, map[string]any{"data": map[string]any{
 		"selection": selection, "archive_run_id": runID, "estimated_output_bytes": selectedBytes,
 	}})
@@ -801,7 +914,9 @@ func (handler *Handler) archiveIntakeSelection(ctx context.Context, call callReq
 func (handler *Handler) getArchiveIntakeSelection(writer http.ResponseWriter, request *http.Request, call callRequest) {
 	selection, err := handler.archiveIntakeSelection(request.Context(), call)
 	if errors.Is(err, archivistcontrol.ErrDriveSelectionNotBound) {
-		_ = handler.recordCall(request.Context(), call, "", "COMPLETED", "")
+		if !handler.completeTool(writer, request.Context(), call, "", "COMPLETED") {
+			return
+		}
 		writeJSON(writer, http.StatusOK, map[string]any{"data": map[string]any{"bound": false}})
 		return
 	}
@@ -813,7 +928,9 @@ func (handler *Handler) getArchiveIntakeSelection(writer http.ResponseWriter, re
 		}
 		return
 	}
-	_ = handler.recordCall(request.Context(), call, selection.ArchiveRunID, "COMPLETED", "")
+	if !handler.completeTool(writer, request.Context(), call, selection.ArchiveRunID, "COMPLETED") {
+		return
+	}
 	writeJSON(writer, http.StatusOK, map[string]any{"data": struct {
 		Bound bool `json:"bound"`
 		archivistruntime.DriveSelection
@@ -835,6 +952,8 @@ func (handler *Handler) getArchiveRunStatus(writer http.ResponseWriter, request 
 		if drive.WorkspaceDriveID == selection.WorkspaceDriveID && (selection.ArchiveRunID == "" || drive.ArchiveRunID == selection.ArchiveRunID) {
 			var outcome archivework.State
 			var resultCount *int
+			var items *archiveworkspace.ItemProgress
+			fileCount, countUnknown := drive.FileCount, drive.FileCountUnknown
 			if handler.work != nil && drive.ArchiveRunID != "" {
 				view, err := handler.work.Detail(request.Context(), drive.ArchiveRunID)
 				if err != nil {
@@ -843,6 +962,10 @@ func (handler *Handler) getArchiveRunStatus(writer http.ResponseWriter, request 
 				}
 				outcome = view.Summary.State
 				resultCount = &view.Summary.ResultCount
+				items = view.Summary.Items
+				if countUnknown && !view.Summary.VideoCountUnknown {
+					fileCount, countUnknown = view.Summary.VideoCount, false
+				}
 			}
 			var outputs []archiveintakeworkspace.EventOutputEvidence
 			for _, o := range drive.EventOutputEvidence {
@@ -850,10 +973,12 @@ func (handler *Handler) getArchiveRunStatus(writer http.ResponseWriter, request 
 					outputs = append(outputs, o)
 				}
 			}
-			_ = handler.recordCall(request.Context(), call, selection.ArchiveRunID, "COMPLETED", "")
+			if !handler.completeTool(writer, request.Context(), call, selection.ArchiveRunID, "COMPLETED") {
+				return
+			}
 			writeJSON(writer, http.StatusOK, map[string]any{"data": map[string]any{
 				"workspace_drive_id": drive.WorkspaceDriveID, "worker_id": drive.WorkerID, "state": drive.State, "work_state": outcome, "archive_run_state": drive.ArchiveRunState,
-				"input_revision": drive.InputRevision, "file_count": drive.FileCount, "result_count": resultCount,
+				"input_revision": drive.InputRevision, "file_count": fileCount, "file_count_unknown": countUnknown, "result_count": resultCount, "items": items,
 				"archive_run_id": drive.ArchiveRunID, "event_output_evidence": outputs, "folder_count": drive.FolderCount, "folders": drive.Folders,
 			}})
 			return
@@ -926,7 +1051,9 @@ func (handler *Handler) listOrganizationHolds(writer http.ResponseWriter, reques
 		}
 		holds = append(holds, item)
 	}
-	_ = handler.recordCall(request.Context(), call, selection.ArchiveRunID, "COMPLETED", "")
+	if !handler.completeTool(writer, request.Context(), call, selection.ArchiveRunID, "COMPLETED") {
+		return
+	}
 	writeJSON(writer, http.StatusOK, map[string]any{"data": map[string]any{
 		"archive_run_id": selection.ArchiveRunID, "workspace_drive_id": selection.WorkspaceDriveID, "holds": holds,
 	}})
@@ -954,13 +1081,15 @@ func (handler *Handler) getOrganizationHold(writer http.ResponseWriter, request 
 	if evidence == nil {
 		evidence = &organization.ClassificationEvidence{State: "NOT_RECORDED"}
 	}
-	_ = handler.recordCall(request.Context(), call, folder.DecisionID, "COMPLETED", "")
+	if !handler.completeTool(writer, request.Context(), call, folder.DecisionID, "COMPLETED") {
+		return
+	}
 	writeJSON(writer, http.StatusOK, map[string]any{"data": map[string]any{
 		"archive_run_id": selection.ArchiveRunID, "workspace_drive_id": selection.WorkspaceDriveID,
 		"folder": folder.Folder, "decision_id": folder.DecisionID, "decision_sequence": folder.DecisionSequence,
 		"input_revision": folder.InputRevision, "hold_reasons": folder.HoldReasons,
 		"noise_review": folder.NoiseReview, "work_options": folder.WorkOptions,
-		"classification_evidence": evidence, "assets": folder.ClassificationAssets, "source_role": folder.SourceRole,
+		"classification_rules_sha256": folder.ClassificationRulesSHA256, "classification_evidence": evidence, "assets": folder.ClassificationAssets, "source_role": folder.SourceRole,
 	}})
 }
 
@@ -1037,7 +1166,9 @@ func (handler *Handler) classifyOrganizationHold(writer http.ResponseWriter, req
 		handler.failTool(writer, request, call, status, code, folder.Folder)
 		return
 	}
-	_ = handler.recordCall(request.Context(), call, decision.ID, "COMPLETED", "")
+	if !handler.completeTool(writer, request.Context(), call, decision.ID, "COMPLETED") {
+		return
+	}
 	writeJSON(writer, http.StatusOK, map[string]any{"data": map[string]any{
 		"decision_id": decision.ID, "decision_sequence": decision.Sequence,
 		"input_revision": decision.InputRevision, "disposition": decision.Disposition,
@@ -1117,7 +1248,9 @@ func (handler *Handler) startArchiveRun(writer http.ResponseWriter, request *htt
 		handler.failTool(writer, request, call, http.StatusInternalServerError, "MCP_ARCHIVE_RUN_BIND_FAILED", result.Receipt.ID)
 		return
 	}
-	_ = handler.recordCall(request.Context(), call, result.Receipt.ID, "COMPLETED", "")
+	if !handler.completeTool(writer, request.Context(), call, result.Receipt.ID, "COMPLETED") {
+		return
+	}
 	writeJSON(writer, http.StatusOK, map[string]any{"data": map[string]any{
 		"archive_run_id": result.Receipt.ID, "folder_count": len(result.Receipt.Folders), "replayed": result.Replayed,
 	}})
@@ -1184,7 +1317,9 @@ func (handler *Handler) startArchiveTranscription(writer http.ResponseWriter, re
 		handler.failTool(writer, request, call, http.StatusConflict, "MCP_ARCHIVE_TRANSCRIPTION_START_FAILED", selection.ArchiveRunID)
 		return
 	}
-	_ = handler.recordCall(request.Context(), call, selection.ArchiveRunID, "COMPLETED", "")
+	if !handler.completeTool(writer, request.Context(), call, selection.ArchiveRunID, "COMPLETED") {
+		return
+	}
 	writeJSON(writer, http.StatusOK, map[string]any{"data": result})
 }
 
@@ -1194,7 +1329,10 @@ func (handler *Handler) writeArchiveActionCard(writer http.ResponseWriter, reque
 		handler.failTool(writer, request, call, http.StatusInternalServerError, "MCP_ACTION_CARD_FAILED", card.TargetID)
 		return
 	}
-	_ = handler.recordCall(request.Context(), call, card.TargetID, "ACTION_CARD", "")
+	call.reference.ResultID = stored.ID
+	if !handler.completeTool(writer, request.Context(), call, card.TargetID, "ACTION_CARD") {
+		return
+	}
 	writeJSON(writer, http.StatusAccepted, map[string]any{"data": map[string]any{"action_card_id": stored.ID, "state": stored.State}})
 }
 
@@ -1208,10 +1346,17 @@ func validEmptyInput(raw json.RawMessage) bool {
 
 func (handler *Handler) getJob(writer http.ResponseWriter, request *http.Request, call callRequest) {
 	var input struct {
-		JobID string `json:"job_id"`
+		JobID  string `json:"job_id"`
+		View   string `json:"view"`
+		Offset int    `json:"offset"`
 	}
-	if json.Unmarshal(call.Input, &input) != nil || strings.TrimSpace(input.JobID) == "" {
+	if json.Unmarshal(call.Input, &input) != nil || strings.TrimSpace(input.JobID) == "" || input.Offset < 0 ||
+		(input.View != "speech" && (input.View != "" || input.Offset != 0)) {
 		handler.failTool(writer, request, call, http.StatusBadRequest, "MCP_INPUT_INVALID", input.JobID)
+		return
+	}
+	if input.View == "speech" {
+		handler.getJobSpeech(writer, request, call, input.JobID, input.Offset)
 		return
 	}
 	view, err := handler.archiveWorkspace.Detail(request.Context(), input.JobID)
@@ -1219,7 +1364,9 @@ func (handler *Handler) getJob(writer http.ResponseWriter, request *http.Request
 		handler.failTool(writer, request, call, http.StatusNotFound, "JOB_NOT_FOUND", input.JobID)
 		return
 	}
-	_ = handler.recordCall(request.Context(), call, input.JobID, "COMPLETED", "")
+	if !handler.completeTool(writer, request.Context(), call, input.JobID, "COMPLETED") {
+		return
+	}
 	writeJSON(writer, http.StatusOK, map[string]any{"data": view})
 }
 
@@ -1242,7 +1389,9 @@ func (handler *Handler) searchAssets(writer http.ResponseWriter, request *http.R
 		handler.failTool(writer, request, call, http.StatusBadRequest, "MCP_INPUT_INVALID", "")
 		return
 	}
-	_ = handler.recordCall(request.Context(), call, "", "COMPLETED", "")
+	if !handler.completeTool(writer, request.Context(), call, "", "COMPLETED") {
+		return
+	}
 	writeJSON(writer, http.StatusOK, map[string]any{"data": results})
 }
 
@@ -1278,7 +1427,10 @@ func (handler *Handler) createJob(writer http.ResponseWriter, request *http.Requ
 		handler.failTool(writer, request, call, http.StatusConflict, "MCP_COMMAND_FAILED", input.JobID)
 		return
 	}
-	_ = handler.recordCall(request.Context(), call, input.JobID, "COMPLETED", "")
+	call.reference = capability.Reference{ResultID: result.CommandID, JobID: result.TargetID}
+	if !handler.completeTool(writer, request.Context(), call, input.JobID, "COMPLETED") {
+		return
+	}
 	writeJSON(writer, http.StatusOK, map[string]any{"data": map[string]any{
 		"command_id": result.CommandID, "target_id": result.TargetID, "revision": result.Revision,
 	}})

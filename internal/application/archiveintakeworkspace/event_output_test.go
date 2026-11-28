@@ -44,11 +44,11 @@ func TestEventOutputUsesFencedProgressAndKeepsVideoPublicationAlongsideSubtitleR
 		{Workflow: workflow.Step{ID: "organize", State: workflow.Completed}, OutputRecord: &execution.StepOutputRecord{VerificationReferences: []string{"manifest-proof"}, Outputs: []execution.StepOutput{{Kind: execution.OutputOrganizedMedia, ID: "VP-20261124-abc", RelativePath: "stored/.archive-package.json", Checksum: "verified-manifest"}}}},
 	}
 	sub := job.State{ID: "SUB", Steps: []job.Step{
-		{Workflow: workflow.Step{ID: "transcript", State: workflow.Completed}, OutputRecord: &execution.StepOutputRecord{Outputs: []execution.StepOutput{{Kind: execution.OutputTranscript, ID: "transcript", RelativePath: "staging/raw.json", Checksum: "checksum", TranscriptQuality: &transcription.QualityAssessment{State: transcription.QualityReviewRecommended, Reasons: []transcription.QualityReason{transcription.QualityReasonSegmentTooLong}, IssueCount: 3}}}}},
+		{Workflow: workflow.Step{ID: "transcript", State: workflow.Completed}, OutputRecord: &execution.StepOutputRecord{Outputs: []execution.StepOutput{{Kind: execution.OutputTranscript, ID: "transcript", RelativePath: "staging/raw.json", Checksum: "checksum", TranscriptQuality: &transcription.QualityAssessment{State: transcription.QualityReviewRecommended, Reasons: []transcription.QualityReason{transcription.QualityReasonUnresolvedTiming}, UnresolvedTimingCount: 3, UnresolvedPositionsMillis: []int64{0, 200, 300}, IssueCount: 3}}}}},
 		{Workflow: workflow.Step{ID: "archive_package_revision", State: workflow.Completed}, OutputRecord: &execution.StepOutputRecord{Outputs: []execution.StepOutput{{Kind: execution.OutputArchiveRevision}}, VerificationReferences: []string{"revision-proof"}}},
 	}}
 	rows = eventOutput("RUN", d, state, storedOutputs(d, state), []job.State{sub})
-	if len(rows) != 2 || rows[0].Stage != "STORED" || rows[0].ManifestChecksum != "verified-manifest" || rows[0].RelativeVideo != "stored/master.mp4" || !slices.Contains(rows[0].Basis, "qc-proof") || !slices.Contains(rows[0].Basis, "manifest-proof") || rows[1].Stage != "SUBTITLE_REVIEW" || rows[1].IssueCount != 3 || !slices.Contains(rows[1].Basis, "staging/raw.json") {
+	if len(rows) != 2 || rows[0].Stage != "STORED" || rows[0].ManifestChecksum != "verified-manifest" || rows[0].RelativeVideo != "stored/master.mp4" || !slices.Contains(rows[0].Basis, "qc-proof") || !slices.Contains(rows[0].Basis, "manifest-proof") || rows[1].Stage != "SUBTITLE_REVIEW" || rows[1].IssueCount != 3 || rows[1].UnresolvedTimingCount != 3 || !slices.Equal(rows[1].UnresolvedPositionsMillis, []int64{0, 200, 300}) || !slices.Contains(rows[1].Basis, "staging/raw.json") {
 		t.Fatal(rows)
 	}
 

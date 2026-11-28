@@ -40,11 +40,11 @@ func (observer *CommandObserver) Execute(envelope command.Envelope) (command.Res
 	if envelope.Validate() != nil {
 		return observer.next.Execute(envelope)
 	}
-	key := make([]byte, 16)
-	if _, err := rand.Read(key); err != nil {
+	id, err := newRunID()
+	if err != nil {
 		return command.Result{}, err
 	}
-	c := Correlation{RunID: fmt.Sprintf("EVD-CAP-%x", key)}
+	c := Correlation{RunID: id}
 	if observer.job {
 		c.JobID = envelope.TargetID
 	}
@@ -65,4 +65,12 @@ func safeReference(id string) string {
 	}
 	sum := sha256.Sum256([]byte(id))
 	return fmt.Sprintf("REF-%x", sum[:12])
+}
+
+func newRunID() (string, error) {
+	key := make([]byte, 16)
+	if _, err := rand.Read(key); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("EVD-CAP-%x", key), nil
 }

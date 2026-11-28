@@ -16,6 +16,7 @@ import (
 	"videoarchive/internal/core/command"
 	"videoarchive/internal/core/execution"
 	"videoarchive/internal/core/job"
+	"videoarchive/internal/core/organization"
 	"videoarchive/internal/core/pipeline"
 	"videoarchive/internal/core/resource"
 	"videoarchive/internal/core/vocabulary"
@@ -45,6 +46,9 @@ type JobBus interface {
 // It contains only IDs, checksums and Storage-relative paths needed to create
 // the first Worker execution spec for a separate stage-two Job.
 type StoredRecording struct {
+	SourceTimeline             *organization.SourceTimeline
+	AudioStreamIndex           *int
+	OccasionID                 string
 	FolderID                   string
 	WorkspaceDriveID           string
 	OriginalAssetID            string
@@ -53,6 +57,7 @@ type StoredRecording struct {
 	ArchivePackageID           string
 	ArchivePackageRevision     uint64
 	ArchivePackageMetadataPath string
+	VideoArtifactID            string
 	VideoRelativePath          string
 	VideoChecksum              string
 	SelectedProfileReference   string
@@ -134,6 +139,7 @@ func (service *Service) Start(ctx context.Context, request StartRequest) (Result
 	result := Result{ArchiveRunID: archiveRun.ID, EligibleCount: len(gate.EligibleFolderIDs), HoldCount: gate.HoldCount}
 	seenPackages := make(map[string]bool, len(recordings))
 	recordingFolders := make(map[string]bool, len(gate.EligibleFolderIDs))
+	var selected []StoredRecording
 	for _, recording := range recordings {
 		if !eligible[recording.FolderID] {
 			continue
@@ -143,14 +149,17 @@ func (service *Service) Start(ctx context.Context, request StartRequest) (Result
 		}
 		seenPackages[recording.ArchivePackageID] = true
 		recordingFolders[recording.FolderID] = true
+		selected = append(selected, recording)
+	}
+	if len(recordingFolders) != len(gate.EligibleFolderIDs) {
+		return Result{}, ErrInvalidStoredResult
+	}
+	for _, recording := range selected {
 		jobID, err := service.createJob(request, archiveRun, recording)
 		if err != nil {
 			return Result{}, err
 		}
 		result.JobIDs = append(result.JobIDs, jobID)
-	}
-	if len(recordingFolders) != len(gate.EligibleFolderIDs) {
-		return Result{}, ErrInvalidStoredResult
 	}
 	return result, nil
 }
@@ -162,11 +171,14 @@ func (service *Service) createJob(request StartRequest, archiveRun archiverun.St
 	if err != nil {
 		return "", err
 	}
-	videoArtifactID := stableID("ARCHIVE-VIDEO", recording.ArchivePackageID, strconv.FormatUint(recording.ArchivePackageRevision, 10))
+	videoArtifactID := recording.VideoArtifactID
+	if videoArtifactID == "" {
+		videoArtifactID = stableID("ARCHIVE-VIDEO", recording.ArchivePackageID, strconv.FormatUint(recording.ArchivePackageRevision, 10))
+	}
 	input := execution.InputReference{
 		OriginalAssetID: recording.OriginalAssetID, ArtifactID: videoArtifactID,
 		StorageID: archiveRun.ArchiveStorageID, RelativePath: recording.VideoRelativePath,
-		Checksum: recording.VideoChecksum, Kind: execution.OutputRendition, HasAudio: recording.TranscriptionEligible,
+		AudioStreamIndex: recording.AudioStreamIndex, Checksum: recording.VideoChecksum, Kind: execution.OutputRendition, HasAudio: recording.TranscriptionEligible,
 	}
 	audioID := stableID("AUDIO", recording.OrganizationDecisionID, videoArtifactID)
 	spec, err := execution.NewStepExecutionSpec(execution.StepExecutionSpec{
@@ -179,6 +191,7 @@ func (service *Service) createJob(request StartRequest, archiveRun archiverun.St
 		}},
 		ProfileReference: audioProfile.Reference(),
 		Parameters: execution.StepExecutionParameters{
+			OccasionID:             recording.OccasionID,
 			ArchiveRunID:           archiveRun.ID,
 			OrganizationDecisionID: recording.OrganizationDecisionID, WorkspaceDriveID: recording.WorkspaceDriveID,
 			ArchiveStorageID: archiveRun.ArchiveStorageID,
@@ -186,7 +199,7 @@ func (service *Service) createJob(request StartRequest, archiveRun archiverun.St
 			ArchivePackageID: recording.ArchivePackageID, ArchivePackageRevision: recording.ArchivePackageRevision,
 			ArchivePackageMetadataPath: recording.ArchivePackageMetadataPath,
 			Disposition:                recording.Disposition, SelectedProfileReference: recording.SelectedProfileReference,
-			TranscriptionEligible: recording.TranscriptionEligible, SourceInputs: append([]execution.InputReference(nil), recording.SourceInputs...),
+			TranscriptionEligible: recording.TranscriptionEligible, SourceInputs: append([]execution.InputReference(nil), recording.SourceInputs...), SourceTimeline: recording.SourceTimeline,
 		},
 	})
 	if err != nil {
@@ -210,6 +223,22 @@ func (service *Service) createJob(request StartRequest, archiveRun archiverun.St
 		},
 		Reason: "archive run transcription start",
 	})
+	if errors.Is(err, command.ErrRevisionConflict) {
+		// Automatic continuation and a manual request can race with distinct
+		// command keys. Only accept the previously committed, identical job.
+		prior, loadErr := service.archiveRuns.Load(jobID)
+		if loadErr != nil {
+			return "", errors.Join(err, loadErr)
+		}
+		state, decodeErr := job.Decode(prior)
+		if decodeErr == nil && state.TemplateName == template.Name {
+			for _, step := range state.Steps {
+				if step.Workflow.ID == "audio" && step.ExecutionSpec != nil && step.ExecutionSpec.Digest == spec.Digest {
+					return jobID, nil
+				}
+			}
+		}
+	}
 	if err != nil {
 		return "", err
 	}
@@ -231,10 +260,23 @@ func validateStoredRecording(archiveRun archiverun.State, recording StoredRecord
 	recording.OrganizationDecisionID = strings.TrimSpace(recording.OrganizationDecisionID)
 	recording.ArchivePackageID = strings.TrimSpace(recording.ArchivePackageID)
 	recording.SelectedProfileReference = strings.TrimSpace(recording.SelectedProfileReference)
-	if recording.FolderID == "" || recording.WorkspaceDriveID == "" || recording.OriginalAssetID == "" || recording.OrganizationDecisionID == "" ||
+	if recording.FolderID == "" || recording.WorkspaceDriveID == "" || recording.OrganizationDecisionID == "" ||
 		recording.ArchivePackageID == "" || recording.ArchivePackageRevision == 0 || recording.ArchivePackageMetadataPath == "" || recording.VideoRelativePath == "" ||
 		recording.VideoChecksum == "" || recording.SelectedProfileReference == "" || len(recording.SourceInputs) == 0 || !recording.TranscriptionEligible ||
-		(recording.Disposition != vocabulary.OrganizationAsIs && recording.Disposition != vocabulary.OrganizationRenderRecordings) {
+		!recording.Disposition.ProducesMedia() {
+		return ErrInvalidStoredResult
+	}
+	if recording.Disposition == vocabulary.OrganizationCompileSourceSequence {
+		timeline := recording.SourceTimeline
+		if recording.OriginalAssetID != "" || timeline == nil || timeline.Validate() != nil || timeline.DecisionID != recording.OrganizationDecisionID || len(timeline.Clips) != len(recording.SourceInputs) {
+			return ErrInvalidStoredResult
+		}
+		for i, clip := range timeline.Clips {
+			if clip.OriginalAssetID != recording.SourceInputs[i].OriginalAssetID {
+				return ErrInvalidStoredResult
+			}
+		}
+	} else if recording.SourceTimeline != nil || len(recording.SourceInputs) != 1 || recording.OriginalAssetID == "" || recording.SourceInputs[0].OriginalAssetID != recording.OriginalAssetID {
 		return ErrInvalidStoredResult
 	}
 	owned := false

@@ -15,26 +15,32 @@ import (
 )
 
 type EventOutputEvidence struct {
-	Items            *archiveworkspace.ItemProgress `json:"items,omitempty"`
-	ObservedAt       time.Time                      `json:"observed_at,omitzero"`
-	ManifestChecksum string                         `json:"manifest_checksum,omitempty"`
-	ReviewReasons    []transcription.QualityReason  `json:"review_reasons,omitempty"`
-	ArchivePackageID string                         `json:"archive_package_id,omitempty"`
-	OriginalAssetIDs []string                       `json:"original_asset_ids,omitempty"`
-	Role             string                         `json:"role,omitempty"`
-	ProfileReference string                         `json:"profile_reference,omitempty"`
-	ArchiveRunID     string                         `json:"archive_run_id"`
-	InputRevision    uint64                         `json:"input_revision"`
-	Folder           string                         `json:"folder,omitempty"`
-	RelativeVideo    string                         `json:"relative_video"`
-	PathState        string                         `json:"path_state,omitempty"`
-	Stage            string                         `json:"stage"`
-	Completed        int64                          `json:"completed,omitempty"`
-	Total            int64                          `json:"total,omitempty"`
-	Unit             string                         `json:"unit,omitempty"`
-	CauseCode        string                         `json:"cause_code,omitempty"`
-	IssueCount       int                            `json:"issue_count,omitempty"`
-	Basis            []string                       `json:"basis"`
+	UndecodableTextCount       int                            `json:"undecodable_text_count,omitempty"`
+	UndecodablePositionsMillis []int64                        `json:"undecodable_positions_millis,omitempty"`
+	UnresolvedTimingCount      int                            `json:"unresolved_timing_count,omitempty"`
+	UnresolvedPositionsMillis  []int64                        `json:"unresolved_positions_millis,omitempty"`
+	RepeatedRunCount           int                            `json:"repeated_run_count,omitempty"`
+	RepeatedPositionsMillis    []int64                        `json:"repeated_positions_millis,omitempty"`
+	Items                      *archiveworkspace.ItemProgress `json:"items,omitempty"`
+	ObservedAt                 time.Time                      `json:"observed_at,omitzero"`
+	ManifestChecksum           string                         `json:"manifest_checksum,omitempty"`
+	ReviewReasons              []transcription.QualityReason  `json:"review_reasons,omitempty"`
+	ArchivePackageID           string                         `json:"archive_package_id,omitempty"`
+	OriginalAssetIDs           []string                       `json:"original_asset_ids,omitempty"`
+	Role                       string                         `json:"role,omitempty"`
+	ProfileReference           string                         `json:"profile_reference,omitempty"`
+	ArchiveRunID               string                         `json:"archive_run_id"`
+	InputRevision              uint64                         `json:"input_revision"`
+	Folder                     string                         `json:"folder,omitempty"`
+	RelativeVideo              string                         `json:"relative_video"`
+	PathState                  string                         `json:"path_state,omitempty"`
+	Stage                      string                         `json:"stage"`
+	Completed                  int64                          `json:"completed,omitempty"`
+	Total                      int64                          `json:"total,omitempty"`
+	Unit                       string                         `json:"unit,omitempty"`
+	CauseCode                  string                         `json:"cause_code,omitempty"`
+	IssueCount                 int                            `json:"issue_count,omitempty"`
+	Basis                      []string                       `json:"basis"`
 }
 
 func eventOutput(run string, d organization.OrganizationDecision, first job.State, packages []storedOutput, second []job.State) []EventOutputEvidence {
@@ -62,18 +68,27 @@ func eventOutput(run string, d organization.OrganizationDecision, first job.Stat
 		duration += input.Inspection.DurationMillis
 	}
 	if len(rows) == 0 {
-		if d.EventPreview == nil {
+		plans := d.OccasionOutputs()
+		if len(plans) == 0 && d.EventPreview != nil {
+			plans = []organization.OccasionOutput{{EventPreview: *d.EventPreview}}
+		}
+		if len(plans) == 0 {
 			return nil
 		}
-		row := base
-		row.RelativeVideo = path.Join(d.EventPreview.Directory, d.EventPreview.Video)
-		row.Stage, row.PathState, row.Basis = "PLANNED", "EVENT_PREVIEW", []string{d.ID}
-		for _, step := range first.Steps {
-			if step.Workflow.ID == first.CurrentStepID {
-				row.observeStep(first.ID, step, duration)
+		for _, plan := range plans {
+			row := base
+			row.RelativeVideo = path.Join(plan.Directory, plan.Video)
+			if plan.OriginalAssetID != "" {
+				row.OriginalAssetIDs = []string{plan.OriginalAssetID}
 			}
+			row.Stage, row.PathState, row.Basis = "PLANNED", "EVENT_PREVIEW", []string{d.ID}
+			for _, step := range first.Steps {
+				if step.Workflow.ID == first.CurrentStepID {
+					row.observeStep(first.ID, step, duration)
+				}
+			}
+			rows = append(rows, row)
 		}
-		rows = append(rows, row)
 	}
 	// A transcription Job is pinned to one stage-one package. Older single
 	// output Jobs without that field still have exactly one possible video.
@@ -121,13 +136,21 @@ func subtitleOutput(sub EventOutputEvidence, j job.State, duration int64) EventO
 	}
 	if published && sub.Stage != "FAILED" {
 		sub.Stage = "SUBTITLE_STORED"
-		if quality != nil && len(quality.TranscriptQuality.Reasons) > 0 {
+	}
+	if quality != nil && len(quality.TranscriptQuality.Reasons) > 0 {
+		if sub.Stage == "SUBTITLE_STORED" {
 			sub.Stage = "SUBTITLE_REVIEW"
-			sub.ReviewReasons = slices.Clone(quality.TranscriptQuality.Reasons)
-			sub.CauseCode = string(quality.TranscriptQuality.Reasons[0])
-			sub.IssueCount = quality.TranscriptQuality.IssueCount
-			sub.Basis = append(sub.Basis, quality.ID, quality.RelativePath, quality.Checksum)
 		}
+		q := quality.TranscriptQuality
+		sub.UndecodableTextCount, sub.UndecodablePositionsMillis = q.UndecodableTextCount, slices.Clone(q.UndecodablePositionsMillis)
+		sub.UnresolvedTimingCount, sub.UnresolvedPositionsMillis = q.UnresolvedTimingCount, slices.Clone(q.UnresolvedPositionsMillis)
+		sub.RepeatedRunCount, sub.RepeatedPositionsMillis = q.RepeatedRunCount, slices.Clone(q.RepeatedPositionsMillis)
+		sub.ReviewReasons = slices.Clone(quality.TranscriptQuality.Reasons)
+		if sub.CauseCode == "" {
+			sub.CauseCode = string(quality.TranscriptQuality.Reasons[0])
+		}
+		sub.IssueCount = quality.TranscriptQuality.IssueCount
+		sub.Basis = append(sub.Basis, quality.ID, quality.RelativePath, quality.Checksum)
 	}
 	return sub
 }

@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"videoarchive/internal/core/execution"
+	"videoarchive/internal/core/transcription"
 	"videoarchive/internal/core/vocabulary"
 )
 
@@ -116,10 +117,31 @@ func prepareSTTPackage(t *testing.T, root, source string, audio execution.InputR
 				targetFor(packageID, execution.OutputArchiveRevision, metadata))
 			runStep("catalog", execution.OperationWriteArchiveCatalog, "", []execution.InputReference{revision}, catalogTarget)
 			expectRevision("2")
-			if got := string(read(folder + "subtitle.srt")); got != "1\n00:00:00,000 --> 00:00:01,000\n행사 녹화\n\n" {
+			wantSRT := "1\n00:00:00,000 --> 00:00:01,000\n행사 녹화\n\n"
+			wantText := "[00:00:00.000 --> 00:00:01.000] 행사 녹화\n"
+			if os.Getenv("ARCHIVE_TEST_STT_ENGINE") == "mixed-encoding" {
+				wantSRT = "1\n00:00:00,000 --> 00:00:00,200\n앞\n\n2\n00:00:00,800 --> 00:00:01,000\n뒤\n\n"
+				wantText = "[00:00:00.000 --> 00:00:00.200] 앞\n[00:00:00.800 --> 00:00:01.000] 뒤\n[문구 판독 필요 · 00:00:00.200 --> 00:00:00.800]\n"
+				var document struct{ Content transcription.Content }
+				if err := json.Unmarshal(read(target.RelativePath), &document); err != nil || len(document.Content.UndecodableText) != 1 {
+					t.Fatal("missing review cue", err)
+				}
+				cue := document.Content.UndecodableText[0]
+				if cue.StartMillis != 200 || cue.EndMillis != 800 || string(cue.RawJSON) != "\"홀\xa9\xb4 공유\"" {
+					t.Fatal("damaged token bytes or original times changed")
+				}
+			}
+			if got := string(read(folder + "subtitle.srt")); got != wantSRT {
 				t.Fatalf("published SRT %q", got)
 			}
-			if got := string(read(folder + "transcript.txt")); got != "[00:00:00.000 --> 00:00:01.000] 행사 녹화\n" {
+			if os.Getenv("ARCHIVE_TEST_STT_ENGINE") == "mixed-timing" {
+				wantText += "[표시 구간 미확정 · 00:00:00.730] 미확정 발화\n"
+				var document struct{ Content transcription.Content }
+				if err := json.Unmarshal(read(target.RelativePath), &document); err != nil || len(document.Content.UnresolvedTiming) != 1 || document.Content.UnresolvedTiming[0] != (transcription.UnresolvedTiming{AtMillis: 730, Text: "미확정 발화"}) {
+					t.Fatal(document, err)
+				}
+			}
+			if got := string(read(folder + "transcript.txt")); got != wantText {
 				t.Fatalf("published TXT %q", got)
 			}
 			var pkg struct {

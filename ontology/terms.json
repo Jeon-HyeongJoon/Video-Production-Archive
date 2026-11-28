@@ -209,7 +209,8 @@
         "영속 Step Recovery Evidence는 실행된 복구와 사후 상태를 확인된 사실로 제공한다.",
         "종결 실패의 실행 가능한 복구는 원래 Step을 바꾸지 않고 같은 실패 증적에서 결정적으로 식별되는 Recovery Job Source를 가진 새 Job을 만든다.",
         "원문 stdout·stderr, credential과 절대경로는 포함하지 않는다.",
-        "새 ExecutionLease heartbeat는 Worker 실행 루프가 응답했다는 사실이며 subprocess 진행을 증명하지 않는다."
+        "새 ExecutionLease heartbeat는 Worker 실행 루프가 응답했다는 사실이며 subprocess 진행을 증명하지 않는다.",
+        "관리형 Worker의 시도 시간은 같은 Step의 영속 전이 관측과 fencing token으로 구분한다. 대기 이유·실행·복구·출력 검증의 근거를 연결하며, 누락된 시각과 원인은 미관측으로 남긴다."
       ],
       "forbidden": {
         "words": [],
@@ -749,7 +750,8 @@
         "실행 단계 진입, 입력별 엔진 백분율·청크와 원본 시간 범위, 인코더 출력 위치를 구분한다. Worker 관측 시각과 Control 수신 시각은 별도 값으로 남긴다.",
         "원문 stdout·stderr, executable 인수, credential, 절대경로, 음성 내용과 전사문을 기록하지 않는다.",
         "Job 상태와 같은 transaction에서 추가하고 같은 fencing token과 보고 순번의 동일 재전송으로 중복하지 않는다.",
-        "ExecutionLease heartbeat와 구분한다. WorkDiagnostic은 실제 전진, 결과 검증, 수집 누락, 조회 창 이전 건수를 구분한다."
+        "ExecutionLease heartbeat와 구분한다. WorkDiagnostic은 실제 전진, 결과 검증, 수집 누락, 조회 창 이전 건수를 구분한다.",
+        "원본 검사 진행에는 선택된 원본의 순번·전체와 현재 시도의 원본 확인 또는 음성 판별 위치, 검사 완료로 확인된 전사 대상·제외·검토 수를 둔다."
       ],
       "forbidden": {
         "words": [],
@@ -773,7 +775,8 @@
         "docs/design/07-worker-fleet.md §4.1",
         "docs/design/10-capabilities-observability.md §3",
         "requirements WRK-017, WRK-020~021, TRN-008~009, OBS-005, OBS-011",
-        "사용자 결정 2026-11-19: STT 청크별 모니터링과 로그 근거를 영속화"
+        "사용자 결정 2026-11-19: STT 청크별 모니터링과 로그 근거를 영속화",
+        "requirements SPH-005, DSH-059"
       ],
       "decided": "2026-11-19"
     },
@@ -1457,7 +1460,7 @@
         "후속 실행이 인계하지 않은 실패 ArchiveRun 또는 독립 Job은 모든 하위 Job이 종결되고 해당 실행에 열린 HOLD와 남은 후속 처리가 없을 때 사람이나 Archivist가 확인할 수 있다. 확인 범위는 현재 실패 Job들의 리비전과 단계 근거에 묶이며 새 진행·대기가 연결되면 기존 확인은 표시되지 않는다. 실제 실패 이력과 게시 결과는 보존한다.",
         "전역 알림의 발생 key를 사람이 열거나 확인하면 브라우저가 그 key를 숨기되 업무 원인과 영속 작업 기록은 바꾸지 않으며, 원인이 사라지면 key를 비워 같은 문제가 재발할 때 다시 알린다.",
         "ArchiveRun 하위 작업과 Job 상세의 영상 정보는 기본으로 조회하거나 만들지 않고 담당자가 해당 Job의 disclosure를 펼칠 때만 영속 원본 관찰값을 표시한다.",
-    "Archive Workspace는 legacy route나 runtime 전환 설정 없이 component 화면으로 직접 대체하며 정적 shell에 업무 상태를 넣지 않고 모든 화면 업무 조회와 명령을 same-origin /api/v1 JSON API로만 수행한다.",
+        "Archive Workspace는 legacy route나 runtime 전환 설정 없이 component 화면으로 직접 대체하며 정적 shell에 업무 상태를 넣지 않고 모든 화면 업무 조회와 명령을 same-origin /api/v1 JSON API로만 수행한다.",
         "전체 작업 표면은 어두운 회색 계층으로 깊이를 나타내고 에이전트 대화 칸은 고른 테마의 작업 표면 색으로 둥근 모서리를 두고 작업 표면에서 떨어진 대화 칸으로 둔다.",
         "에이전트 대화 칸은 선택한 ArchivistSession의 실행 도구 ID를 이름과 함께 표시하고 Enter로 전송하며 Shift+Enter만 줄바꿈하고 5초 projection 갱신 중에도 작성 중 초안·focus·caret을 보존한다.",
         "사람의 직접 명령과 Archivist의 도구 호출은 같은 Application Service 명령 경계와 Command Bus를 사용한다. 모든 영속 업무의 공통 Capability Registry 직접 실행은 planned 경계다.",
@@ -1489,7 +1492,7 @@
       "sources": [
         "사용자 결정: 시스템 목표는 상태 모니터링이 아니라 사용자·Archivist 협업",
         "사용자 결정 2026-11-01: 주 사용자 표면은 Archive Workspace",
-      "사용자 결정 2026-11-11: 기존 화면 직접 대체와 화면 업무의 API 전용 경계",
+        "사용자 결정 2026-11-11: 기존 화면 직접 대체와 화면 업무의 API 전용 경계",
         "docs/design/09-archive-workspace.md"
       ],
       "decided": "2026-11-01"
@@ -2763,8 +2766,8 @@
         "제출할 때 대상의 현재 리비전을 다시 검사한다.",
         "인증된 MCP Capability의 비파괴 PROCESS는 ActionCard 없이 같은 Command Bus로 실행한다.",
         "다만 ADVISORY 정책의 아카이브 실행 요청은 사람이 실행하기 전까지 PENDING ActionCard로만 기록한다.",
-        "작업 생성 시 협업 방식 선택을 대신하는 용도로 ActionCard를 만들지 않는다."
-        ,"선택 요청 ActionCard는 작업 관리로 이동하는 선택 조작과 별도로 닫기를 제공하며 닫기는 사유가 있는 REJECTED 기록으로 종결한다."
+        "작업 생성 시 협업 방식 선택을 대신하는 용도로 ActionCard를 만들지 않는다.",
+        "선택 요청 ActionCard는 작업 관리로 이동하는 선택 조작과 별도로 닫기를 제공하며 닫기는 사유가 있는 REJECTED 기록으로 종결한다."
       ],
       "forbidden": {
         "words": [],
@@ -3552,7 +3555,8 @@
         "SCANNING의 부분 집계는 heartbeat와 화면에 보이지만 ArchiveRun의 폴더 범위로 선택할 수 없다.",
         "READY만 0이 아닌 folder discovery revision을 가진다.",
         "FAILED는 빈 폴더 목록과 같지 않으며 화면에서 검색 실패로 구분한다.",
-        "READY inventory는 폴더별 영상의 root-relative 경로·파일명·크기·filesystem 수정 시각을 포함하고 mount path와 StorageRoot는 포함하지 않는다."
+        "READY inventory는 폴더별 영상의 root-relative 경로·파일명·크기·filesystem 수정 시각을 포함하고 mount path와 StorageRoot는 포함하지 않는다.",
+        "폴더 관측은 작업 이력과 독립적으로 읽는다. 원본 검사와 음성 판별은 실행 범위를 고정한 뒤 수행한다."
       ],
       "forbidden": {
         "words": [],
@@ -3566,7 +3570,8 @@
       ],
       "sources": [
         "사용자 결정 2026-11-04: 대용량 드라이브 폴더 자동 감지 진행을 화면에 표시",
-        "requirements DEV-011, DSH-022"
+        "requirements DEV-011, DSH-022",
+        "requirements DSH-058, DSH-060"
       ],
       "decided": "2026-11-04"
     },
@@ -3758,10 +3763,12 @@
       "definition": "원본 자산의 확정 checksum에 묶여 컨테이너 생성 시각, 길이, 크기와 video/audio stream 규격을 정규화해 남기는 추가 전용 기술정보 기록.",
       "rules": [
         "원본 자산 ID와 checksum을 함께 참조한다.",
+        "ffprobe 기술정보의 검사 방식은 스트림 헤더 관찰이다. 전체 디코딩 여부는 대상 바이트의 QC 평가에서 확인한다.",
         "다른 분석 도구 버전으로 다시 분석하면 기존 기록을 고치지 않고 새 기록을 추가한다.",
         "파일 경로나 ffprobe 원문을 검색 기준으로 삼지 않는다.",
         "컨테이너 생성 시각이 없거나 잘못됐으면 stream tag나 파일시스템 날짜로 대체하지 않는다.",
-        "video/audio codec profile, frame rate, pixel format, bitrate, sample rate, channel 규격은 관찰값만 보존한다."
+        "video/audio codec profile, frame rate, pixel format, bitrate, sample rate, channel 규격은 관찰값만 보존한다.",
+        "발화 검사 결과는 같은 원본 ID와 checksum에 연결하고 전사·제외·검토 판정의 사유, 분석 도구·모델과 검사 범위를 보존한다."
       ],
       "forbidden": {
         "words": [],
@@ -3847,14 +3854,16 @@
         "en": "Transcript"
       },
       "code_name": "Transcript",
-      "definition": "STT가 AudioArtifact에서 인식해 게시한, 언어와 순서 있는 millisecond 시간 구간을 가진 구조화 아티팩트.",
+      "definition": "STT가 AudioArtifact에서 인식해 게시한, 언어, 재생 가능한 시간 구간, 표시 구간 미확정 문구의 원본 millisecond 위치를 보존하는 구조화 아티팩트.",
       "rules": [
         "공통 파일 생애주기·checksum·provenance는 Artifact가 소유하고 언어·시간 구간 의미는 Transcript가 소유한다.",
         "구간은 순서가 있고 서로 겹치지 않으며 비어 있지 않은 text를 가진다.",
         "STT 인식 결과이며 Summary나 사람이 확인한 사실을 대신하지 않는다.",
         "게시 JSON에 Worker host 정보나 실제 모델 파일 경로를 포함하지 않는다.",
         "단일·다중 청크의 절대 시각을 실측 PCM 범위로 제한한다. 긴 AudioArtifact의 검증된 내부 청크는 입력·모델·Profile·처리기·청크 계획이 일치할 때 재시도에 사용하며 게시 전 전역 millisecond 시간축으로 합친다.",
-        "같은 OriginalAsset의 전사 검색은 가장 최근에 게시한 Transcript segment를 사용하고 파일 경로가 아닌 timecode를 반환한다."
+        "같은 OriginalAsset의 전사 검색은 가장 최근에 게시한 Transcript segment를 사용하고 파일 경로가 아닌 timecode를 반환한다.",
+        "엔진의 시작·종료가 같은 문구는 원본의 단일 밀리초와 함께 unresolved_timing에 보존한다. Subtitle에는 양의 길이 구간만 포함된다.",
+        "시각과 범위가 확인된 손상 문구의 원래 JSON 문자열 바이트는 판독 검토용으로 보존한다. 정상 구간만 SRT에 게시한다."
       ],
       "forbidden": {
         "words": [],
@@ -3873,7 +3882,7 @@
       "sources": [
         "idea.md §4.2",
         "docs/design/03-domain-workflow.md §1",
-        "requirements TRN-001, TRN-002, TRN-004, TRN-009, TRN-010, CAT-003"
+        "requirements TRN-001, TRN-002, TRN-004, TRN-009, TRN-010, TRN-012, TRN-013, CAT-003"
       ],
       "decided": "2026-10-26"
     },
@@ -3936,6 +3945,18 @@
         {
           "id": "LOW_TEXT_DENSITY",
           "description": "최소 길이 이상의 결과에서 초당 문자 수가 policy 하한보다 작다."
+        },
+        {
+          "id": "UNRESOLVED_TIMING",
+          "description": "원래 한 시각은 있으나 표시 구간의 길이가 확정되지 않은 문구가 있다."
+        },
+        {
+          "id": "REPEATED_SEGMENT_TEXT",
+          "description": "인접한 세 개 이상의 구간에서 공백·구두점 등을 제외한 문자와 숫자가 같다."
+        },
+        {
+          "id": "UNDECODABLE_TEXT",
+          "description": "특정 문구의 원래 바이트를 UTF-8로 판독할 수 없어 원본 시각에 사람 검토가 필요하다."
         }
       ],
       "rules": [
@@ -3952,7 +3973,7 @@
         }
       ],
       "sources": [
-        "requirements TRN-007, DSH-018",
+        "requirements TRN-007, TRN-013, DSH-018",
         "docs/design/03-domain-workflow.md §1"
       ],
       "decided": "2026-11-02"
@@ -3970,7 +3991,8 @@
       "rules": [
         "전사 품질 판정은 STT 성공·실패나 Job 완료 상태를 바꾸지 않고 확인 필요 신호만 만든다.",
         "전사 품질 판정은 사람의 ContentReview가 아니며 사람이 확인한 사실을 뜻하지 않는다.",
-        "화면은 저장된 상태·사유·길이·구간 수·문자 수만 표시하고 전사문이나 파일명에서 품질을 다시 추론하지 않는다."
+        "화면은 저장된 상태·사유·길이·구간 수·문자 수만 표시하고 전사문이나 파일명에서 품질을 다시 추론하지 않는다.",
+        "v2는 미확정 시각 개수와 반복 묶음 수, 각각 최대 8개 원본 밀리초 위치를 보존하며 v1 영수증도 읽는다."
       ],
       "forbidden": {
         "words": [],
@@ -4011,7 +4033,8 @@
       "rules": [
         "원본 STT 결과나 시간 구간을 대신하지 않고 같은 Transcript를 provenance로 참조한다.",
         "ArchivePackage의 2단계 리비전에 transcript.txt 이름으로 포함한다.",
-        "각 줄에 전역 영상 HH:MM:SS.mmm 시작·종료 시각과 segment text를 시간순으로 기록하며 모델 경로·Host 정보·credential을 넣지 않는다."
+        "각 줄에 전역 영상 HH:MM:SS.mmm 시작·종료 시각과 segment text를 시간순으로 기록하며 모델 경로·Host 정보·credential을 넣지 않는다.",
+        "표시 구간 미확정 문구는 확정 구간 뒤에 엔진이 보고한 단일 시각과 표시 구간 미확정 표기를 붙여 기록한다."
       ],
       "forbidden": {
         "words": [],
@@ -4242,6 +4265,7 @@
       "rules": [
         "측정 불일치로 종결된 Worker 실행도 실패 항목의 기대값과 관측값을 같은 실패 증적에 남긴다.",
         "렌더 요청값을 출력 관찰값으로 재사용하지 않는다.",
+        "전체 디코딩 완료 근거는 QC 대상의 모든 영상·오디오 스트림을 끝까지 디코딩한 실행에 묶는다.",
         "모든 필수 검사가 통과해야 PASSED이며 실패 검사도 기대값과 실제값을 남긴다.",
         "QCReport는 QC 평가를 provenance와 함께 게시한 sidecar 아티팩트다."
       ],
@@ -4398,13 +4422,18 @@
         },
         {
           "id": "COMPACT_RESULT_FOLDER",
-          "description": "layout v3. 결과 영상·video-info.csv와 선택적인 transcript.txt·subtitle.srt만 공개하고 metadata·checksum·event·구조화 Transcript·revision history는 .archive-package.json 하나에 합치는 현재 기본 게시 형식."
+          "description": "layout v3. 결과 영상·video-info.csv와 선택적인 transcript.txt·subtitle.srt를 공개하고 metadata·checksum·event·구조화 Transcript·revision history를 .archive-package.json 하나에 합치는 형식."
+        },
+        {
+          "id": "EVENT_FOLDER",
+          "description": "layout v4. 한 행사 폴더에 채널별 영상·문서와 선택적 전사·자막을 두고 event.json이 현재 패키지 ID와 채널 문서 SHA-256을 기록하는 형식."
         }
       ],
       "rules": [
         "versioned 복구 문서의 layout_version으로 해석하며 경로 모양만 보고 version을 추측하지 않는다.",
         "DATE_REVISION_TREE와 FLAT_RESULT_FOLDER 패키지는 읽기 호환을 유지하고 COMPACT_RESULT_FOLDER로 자동 이동하거나 이름을 바꾸지 않는다.",
-        "FLAT_RESULT_FOLDER와 COMPACT_RESULT_FOLDER는 결과 폴더 아래 공개 하위 디렉터리를 만들지 않는다."
+        "FLAT_RESULT_FOLDER와 COMPACT_RESULT_FOLDER는 결과 폴더 아래 공개 하위 디렉터리를 만들지 않는다.",
+        "행사 목적지를 고정한 명세는 EVENT_FOLDER를 사용하고 기존 명세는 고정된 경로를 유지한다."
       ],
       "forbidden": {
         "words": [],
@@ -4438,7 +4467,8 @@
         "ARCHIVE_PRIMARY의 한 벌이 검증되면 보관됨이며 확정 전 파일 추가는 manifest가 다른 새 리비전으로 남긴다.",
         "아카이브 확정 후에는 고치지 않는다. 고쳐야 하면 새 패키지가 이전 패키지를 대체한다.",
         "Archive Intake에서는 결과 영상 하나당 패키지 하나를 만들고 SOURCE_MEDIA 원본 파일은 넣지 않으며 원본 추적 metadata만 포함한다.",
-        "패키지 ID를 원본 이름이나 폴더 이름으로 대체하지 않는다. 결과 영상 파일명은 단일 입력의 원래 이름 또는 다중 입력 MediaFolder 이름을 Windows 안전 이름으로 정규화한다.",
+        "패키지 ID를 원본 이름이나 폴더 이름으로 대체하지 않는다. v1~3 결과 영상 파일명은 단일 입력의 원래 이름 또는 다중 입력 MediaFolder 이름을 Windows 안전 이름으로 정규화한다.",
+        "v4에서 채널 문서는 고유 stem의 영상 경로와 원본명·시각·순서를 보존한다. 같은 행사 폴더의 다른 영상은 별도 패키지 ID와 리비전을 가진다.",
         "layout v1·v2는 읽기 호환을 유지한다. layout v3의 새 패키지는 Storage root 바로 아래 결과 폴더 한 단계에 결과 영상·video-info.csv와 선택적인 transcript.txt·subtitle.srt만 공개한다.",
         "layout v3의 공개 파일은 현재 리비전 projection이고 이전 리비전 복구 정보와 변경된 텍스트 bytes는 .archive-package.json의 revision history에 보존한다.",
         ".archive-package.json은 package identity·layout version·현재 revision·원본 참조·provenance·checksum·복구 계약과 구조화 Transcript를 소유하며 검색 인덱스를 중복 소유하지 않는다.",
@@ -4566,7 +4596,8 @@
       "definition": "아카이브 패키지를 보존 완료로 표시하는 것. 확정 후에는 패키지를 고치지 않는다.",
       "rules": [
         "영어 'commit'은 아카이브 확정과 git 커밋에만 쓴다.",
-        "템플릿의 확정 단계 이름은 commit_archive다."
+        "템플릿의 확정 단계 이름은 commit_archive다.",
+        "v3·v4의 확정은 검증된 두 물리 장치와 현재 콘텐츠 리비전·manifest에 대한 사람 Approval을 결부한다. v4는 승인한 원래 SHA를 보존하고 상태가 변경된 채널을 다음 리비전에 기록한다."
       ],
       "forbidden": {
         "words": [
@@ -5287,7 +5318,8 @@
         "작업 관리는 폴더 수와 무관하게 ArchiveRun 하나를 관리 작업 하나로 표시하고 검사·Folder·STT Job은 실행 상세의 하위 작업으로 두며 왼쪽 워크스페이스에는 미완료 ArchiveRun만 표시한다.",
         "실패한 ArchiveRun보다 뒤에 생성된 같은 원본 Volume의 ArchiveRun이 실패 폴더 전체를 고정 범위로 받으면 가장 이른 후속 실행을 replacement_work_id로 연결하되 이전 FAILED 결과와 실패 증적은 변경하지 않는다.",
         "ArchiveRun의 전사 게이트는 자신의 1단계 실행 가능 작업만 보며 게이트가 열리면 Control이 결정적 key의 별도 STT Job 시작 Command를 자동 제출한다.",
-        "실행 가능한 작업이 없으면 완료로 보고하되 HOLD 수와 명시적 분류 필요 상태를 별도로 보존한다."
+        "실행 가능한 작업이 없으면 완료로 보고하되 HOLD 수와 명시적 분류 필요 상태를 별도로 보존한다.",
+        "작업 요약은 실행 생명주기와 현재 수행 단계를 각각 표시한다. 자원 대기 사유와 사용자 조치 필요 상태는 유효한 하위 작업 기록에 근거한다."
       ],
       "forbidden": {
         "words": [],
@@ -5311,7 +5343,8 @@
       ],
       "sources": [
         "사용자 결정 Q1: 아카이브 실행은 기존 run과 분리한 영속 ArchiveRun",
-        "docs/design/13-archive-intake.md §11"
+        "docs/design/13-archive-intake.md §11",
+        "requirements DSH-061"
       ],
       "decided": "2026-10-31"
     },
@@ -5665,7 +5698,8 @@
       "code_name": "CutMarker",
       "definition": "SourceTimeline에서 인접한 두 Clip 사이의 경계를 누적 millisecond와 앞뒤 Clip ID로 나타내는 값.",
       "rules": [
-        "첫 Clip 시작과 마지막 Clip 종료는 사이 경계가 아니므로 CutMarker로 만들지 않는다."
+        "첫 Clip 시작과 마지막 Clip 종료는 사이 경계가 아니므로 CutMarker로 만들지 않는다.",
+        "합본 MP4에서 첫 Clip 이후 챕터의 시작 시각과 제목이 경계와 다음 원본 ID를 보존한다."
       ],
       "forbidden": {
         "words": [],
@@ -5784,6 +5818,7 @@
         "legacy ArchivePackage files.csv 및 PackageVideoInfo와 범위가 다르다.",
         "같은 ARCHIVE_PRIMARY의 다른 ArchiveRun과 원본 드라이브도 archive-catalog.csv 하나에 누적한다.",
         "layout v2·v3의 행 identity는 package ID이며 결과 폴더 하나·결과 영상 하나·ArchiveCatalog 행 하나가 양방향으로 대응한다.",
+        "layout v4는 동일 행사의 여러 행에 같은 폴더를 기록한다. 행마다 결과 영상 경로와 패키지 ID가 유일하고 manifest digest는 채널 문서의 SHA-256이다.",
         "아카이브 처리일과 결과 영상명을 인접한 앞 열에 두고 날짜와 이름을 합치거나 대체하지 않는다.",
         "추적용 ID와 checksum은 사람 중심 열 뒤에 둔다.",
         "package가 보관되거나 새 리비전이 게시될 때 기존 행과 병합한 현재 전체 투영을 임시 파일로 검증한 뒤 원자 교체한다.",
@@ -6053,17 +6088,35 @@
       "code_name": "ProcessLogState",
       "definition": "ProcessLogArtifact의 raw log와 정제 상세를 현재 조회할 수 있는지 나타내는 값.",
       "values": [
-        {"id": "AVAILABLE", "description": "불투명 reference와 정제된 제한 tail을 Control에서 조회할 수 있다."},
-        {"id": "CAPTURE_FAILED", "description": "process는 실행됐지만 Worker 로컬 raw log 게시나 검증을 완료하지 못했다."},
-        {"id": "EXPIRED", "description": "보존 정책으로 Worker 로컬 raw log가 제거됐다."},
-        {"id": "LEGACY_UNRESOLVABLE", "description": "ProcessLogArtifact 도입 전에 저장되어 실제 상세로 해석할 수 없는 과거 reference다."}
+        {
+          "id": "AVAILABLE",
+          "description": "불투명 reference와 정제된 제한 tail을 Control에서 조회할 수 있다."
+        },
+        {
+          "id": "CAPTURE_FAILED",
+          "description": "process는 실행됐지만 Worker 로컬 raw log 게시나 검증을 완료하지 못했다."
+        },
+        {
+          "id": "EXPIRED",
+          "description": "보존 정책으로 Worker 로컬 raw log가 제거됐다."
+        },
+        {
+          "id": "LEGACY_UNRESOLVABLE",
+          "description": "ProcessLogArtifact 도입 전에 저장되어 실제 상세로 해석할 수 없는 과거 reference다."
+        }
       ],
       "rules": [
         "일반 log reference가 있다는 이유만으로 AVAILABLE을 추론하지 않는다."
       ],
-      "forbidden": {"words": [], "code": []},
+      "forbidden": {
+        "words": [],
+        "code": []
+      },
       "relations": [
-        {"type": "part-of", "target": "process-log-artifact"}
+        {
+          "type": "part-of",
+          "target": "process-log-artifact"
+        }
       ],
       "sources": [
         "requirements OBS-004",
@@ -6087,12 +6140,27 @@
         "Control에는 digest·기록량·전체량·잘림 상태·가용 상태와 비밀값·절대경로를 제거한 제한 tail만 보존한다.",
         "MCP와 작업 공간은 사용자가 상세를 요청했을 때만 정제 tail을 공개한다."
       ],
-      "forbidden": {"words": [], "code": []},
+      "forbidden": {
+        "words": [],
+        "code": []
+      },
       "relations": [
-        {"type": "refers-to", "target": "evidence"},
-        {"type": "part-of", "target": "step-failure-evidence"},
-        {"type": "refers-to", "target": "process-log-state"},
-        {"type": "refers-to", "target": "fencing-token"}
+        {
+          "type": "refers-to",
+          "target": "evidence"
+        },
+        {
+          "type": "part-of",
+          "target": "step-failure-evidence"
+        },
+        {
+          "type": "refers-to",
+          "target": "process-log-state"
+        },
+        {
+          "type": "refers-to",
+          "target": "fencing-token"
+        }
       ],
       "sources": [
         "docs/design/05-runtime-deployment.md §9",

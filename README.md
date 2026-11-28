@@ -4,6 +4,8 @@
 
 이 리포지토리는 `idea.md`의 방향을 탑다운 설계와 실행 가능한 도메인 계약으로 구체화한다. 현재 기능·경계·영속 객체와 남은 작업은 [현재 구현 기준선](docs/design/15-current-baseline.md)에 정리한다.
 
+영상 분류 규칙을 바꾸려면 [기본 YAML](policies/classification-v4.yaml)을 복사한다. [주석이 있는 규칙 작성 예제](policies/classification.example.yaml)에서 현장 별칭과 합본 방식을 수정하는 법을 보고, [기존 행사에 미리 적용하는 절차](docs/design/17-source-classification-policy.md#운영자가-분류-규칙을-수정하는-방법)로 결과를 비교할 수 있다.
+
 ## 현재 구현 범위
 
 - 공통 Command envelope, 권한 선판정, optimistic concurrency, 의미 기반 idempotency와 명령·Event journal 계약

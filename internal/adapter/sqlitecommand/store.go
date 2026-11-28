@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"videoarchive/internal/adapter/sqlitebase"
+	"videoarchive/internal/adapter/sqliteevidence"
+	"videoarchive/internal/application/capability"
 	"videoarchive/internal/application/systemstatus"
 	"videoarchive/internal/application/workdiagnostics"
 	"videoarchive/internal/application/workercontrol"
@@ -57,6 +59,9 @@ func (store *Store) Close() error {
 }
 
 func (store *Store) migrate(ctx context.Context) error {
+	if err := sqliteevidence.EnsureSchema(ctx, store.db); err != nil {
+		return err
+	}
 	statements := []string{
 		`PRAGMA busy_timeout = 5000`,
 		`PRAGMA journal_mode = WAL`,
@@ -84,6 +89,10 @@ func (store *Store) migrate(ctx context.Context) error {
 			target_id TEXT NOT NULL,
 			payload BLOB NOT NULL
 		)`,
+		`CREATE INDEX IF NOT EXISTS domain_step_observations ON domain_events(target_id,sequence)
+		 WHERE json_extract(payload,'$.payload.step_observations') IS NOT NULL`,
+		`CREATE INDEX IF NOT EXISTS domain_archive_committed ON domain_events(json_extract(payload,'$.payload.storage_id'),json_extract(payload,'$.payload.package_id'))
+		 WHERE json_extract(payload,'$.event_type')='ArchiveCommitted'`,
 		`CREATE TABLE IF NOT EXISTS idempotency_receipts (
 			idempotency_key TEXT PRIMARY KEY,
 			digest TEXT NOT NULL,
@@ -574,6 +583,13 @@ func applyCommit(tx *sql.Tx, idempotencyKey string, commit command.Commit) error
 			INSERT INTO domain_events(event_id, target_id, payload) VALUES (?, ?, ?)
 		`, event.EventID, event.TargetID, payload); err != nil {
 			return err
+		}
+		if group, ok := event.Payload["step_observations"].([]job.StepObservation); ok {
+			for _, o := range group {
+				if err := appendWorkerCapability(tx, event, o); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	if commit.Receipt != nil {
@@ -1756,17 +1772,53 @@ func (store *Store) RecoverExpiredReservations(ctx context.Context, now time.Tim
 	return recovered, nil
 }
 
-func (store *Store) RecordMonitorTransition(ctx context.Context, operation, runID string, revision uint64, cause string, at time.Time) (bool, error) {
-	result, err := store.db.ExecContext(ctx, `INSERT INTO control_monitor_transitions(operation,run_id,revision,cause,observed_at)
+type transactionEvidence struct{ tx *sql.Tx }
+
+func (s transactionEvidence) Append(ctx context.Context, e capability.Evidence) error {
+	return sqliteevidence.Append(ctx, s.tx, e)
+}
+
+func (store *Store) RecordMonitorTransition(ctx context.Context, operation, runID string, revision uint64, cause string, started, at time.Time) (bool, error) {
+	tx, err := store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `INSERT INTO control_monitor_transitions(operation,run_id,revision,cause,observed_at)
  SELECT ?,?,?,?,? WHERE COALESCE((SELECT cause FROM control_monitor_transitions WHERE operation=? AND run_id=? ORDER BY sequence DESC LIMIT 1),'')<>?`, operation, runID, revision, cause, formatTime(at), operation, runID, cause)
 	if err != nil {
 		return false, err
 	}
 	n, err := result.RowsAffected()
-	return n > 0, err
+	if err != nil || n == 0 {
+		return false, err
+	}
+	seq, err := result.LastInsertId()
+	if err != nil {
+		return false, err
+	}
+	id := fmt.Sprintf("EVD-MONITOR-%016X", seq)
+	target := runID
+	if target == "" {
+		target = operation
+	}
+	observed := started
+	inv, err := capability.Begin(ctx, transactionEvidence{tx}, capability.Input{Name: operation, Version: 1, Command: command.Envelope{TargetID: target, Actor: command.Actor{Type: vocabulary.ActorSystem, ID: "archive-control"}, RequestedVia: "control_monitor"}, Correlation: capability.Correlation{RunID: id}}, func() time.Time { return observed })
+	if err != nil {
+		return false, err
+	}
+	observed = at
+	var failure error
+	if cause != "" {
+		failure = &command.ExecutionFailure{Code: cause, Message: operation}
+	}
+	if err := inv.Finish(ctx, target, capability.Reference{ResultID: id}, failure); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
 }
 func (store *Store) RecentMonitorTransitions(ctx context.Context) ([]systemstatus.MonitorTransition, error) {
-	rows, err := store.db.QueryContext(ctx, `SELECT sequence,operation,run_id,revision,cause,observed_at FROM control_monitor_transitions ORDER BY sequence DESC LIMIT 50`)
+	rows, err := store.db.QueryContext(ctx, `SELECT sequence,operation,run_id,revision,cause,observed_at,EXISTS(SELECT 1 FROM capability_evidence e WHERE e.run_id=printf('EVD-MONITOR-%016X',m.sequence)) FROM control_monitor_transitions m ORDER BY sequence DESC LIMIT 50`)
 	if err != nil {
 		return nil, err
 	}
@@ -1776,7 +1828,8 @@ func (store *Store) RecentMonitorTransitions(ctx context.Context) ([]systemstatu
 		var item systemstatus.MonitorTransition
 		var seq int64
 		var at string
-		if err := rows.Scan(&seq, &item.Operation, &item.ArchiveRunID, &item.Revision, &item.Cause, &at); err != nil {
+		var connected bool
+		if err := rows.Scan(&seq, &item.Operation, &item.ArchiveRunID, &item.Revision, &item.Cause, &at, &connected); err != nil {
 			return nil, err
 		}
 		item.ObservedAt, err = time.Parse(time.RFC3339Nano, at)
@@ -1784,6 +1837,9 @@ func (store *Store) RecentMonitorTransitions(ctx context.Context) ([]systemstatu
 			return nil, err
 		}
 		item.EvidenceID = fmt.Sprintf("EVD-MONITOR-%016X", seq)
+		if connected {
+			item.CapabilityRunID = item.EvidenceID
+		}
 		item.State = "FAILED"
 		if item.Cause == "" {
 			item.State = "RECOVERED"

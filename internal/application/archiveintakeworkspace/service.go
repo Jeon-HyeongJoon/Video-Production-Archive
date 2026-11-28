@@ -76,6 +76,10 @@ type WorkerStatusReader interface {
 
 type Option func(*Service)
 
+func WithClassificationRules(rules *organization.ClassificationRules) Option {
+	return func(service *Service) { service.classificationRules = rules }
+}
+
 func WithArchiveStateReader(reader ArchiveStateReader) Option {
 	return func(service *Service) { service.archiveStates = reader }
 }
@@ -98,15 +102,16 @@ func WithResolvedFolderStarter(starter ResolvedFolderStarter) Option {
 }
 
 type Service struct {
-	store           Store
-	jobs            SnapshotLoader
-	archiveStates   ArchiveStateReader
-	intakeSessions  IntakeSessionReader
-	candidates      CandidateLister
-	storages        StorageLister
-	workers         WorkerStatusReader
-	resolvedFolders ResolvedFolderStarter
-	now             func() time.Time
+	classificationRules *organization.ClassificationRules
+	store               Store
+	jobs                SnapshotLoader
+	archiveStates       ArchiveStateReader
+	intakeSessions      IntakeSessionReader
+	candidates          CandidateLister
+	storages            StorageLister
+	workers             WorkerStatusReader
+	resolvedFolders     ResolvedFolderStarter
+	now                 func() time.Time
 }
 
 func New(store Store, jobs SnapshotLoader, options ...Option) (*Service, error) {
@@ -178,7 +183,7 @@ func (service *Service) Projection(ctx context.Context) ([]DriveView, error) {
 	if err != nil {
 		return nil, err
 	}
-	historyByDrive, err := service.workHistory(ctx, receipts, organizationJobs)
+	historyByDrive, err := service.workHistory(ctx, receipts, organizationJobs, transcriptionJobs)
 	if err != nil {
 		return nil, err
 	}
@@ -224,7 +229,8 @@ func (service *Service) Projection(ctx context.Context) ([]DriveView, error) {
 				}
 			}
 			view := FolderView{
-				ClassificationEvidence: decision.ClassificationEvidence, EventPreview: decision.EventPreview, SourceRole: decision.SourceRole, Folder: coordinated.Folder, DecisionID: decision.ID, InputRevision: decision.InputRevision,
+				ClassificationRulesSHA256: decision.ClassificationRulesSHA256,
+				ClassificationEvidence:    decision.ClassificationEvidence, EventPreview: decision.EventPreview, SourceRole: decision.SourceRole, Folder: coordinated.Folder, DecisionID: decision.ID, InputRevision: decision.InputRevision,
 				DecisionSequence: decision.Sequence, Disposition: decision.Disposition,
 				ProfileReference:     decision.ProfileReference,
 				HoldReasons:          append([]vocabulary.OrganizationHoldReason(nil), decision.HoldReasons...),
@@ -339,13 +345,32 @@ func (service *Service) Projection(ctx context.Context) ([]DriveView, error) {
 		state.view.ArchiveStorageID = run.ArchiveStorageID
 		state.view.InputRevision = run.FolderDiscoveryRevision
 		state.view.State = "IN_PROGRESS"
+		state.view.FileCountUnknown = true
 		for _, folderID := range run.FolderIDs {
-			state.folders[folderID] = FolderView{Folder: folderID, InputRevision: run.FolderDiscoveryRevision}
+			state.folders[folderID] = FolderView{Folder: folderID, InputRevision: run.FolderDiscoveryRevision, VideoCountUnknown: true}
 		}
 	}
 	if err := service.mergeInventory(ctx, drives); err != nil {
 		return nil, err
 	}
+	return projectDriveViews(drives, historyByDrive, transcriptionJobs), nil
+}
+
+// FolderInventory projects the latest Worker observations independently of work history.
+func (service *Service) FolderInventory(ctx context.Context) ([]DriveView, error) {
+	drives := make(map[string]*projectionDriveState)
+	if err := service.mergeInventory(ctx, drives); err != nil {
+		return nil, err
+	}
+	views := projectDriveViews(drives, nil, nil)
+	for i := range views {
+		views[i].State = "INVENTORY_ONLY"
+		views[i].CatalogCountUnknown = true
+	}
+	return views, nil
+}
+
+func projectDriveViews(drives map[string]*projectionDriveState, historyByDrive map[string]*driveWorkHistory, transcriptionJobs map[string][]job.State) []DriveView {
 	result := make([]DriveView, 0, len(drives))
 	for _, state := range drives {
 		if !state.view.ConnectionState.Valid() {
@@ -390,7 +415,7 @@ func (service *Service) Projection(ctx context.Context) ([]DriveView, error) {
 		result = append(result, state.view)
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].WorkspaceDriveID < result[j].WorkspaceDriveID })
-	return result, nil
+	return result
 }
 
 type driveWorkHistory struct {
@@ -402,6 +427,7 @@ func (service *Service) workHistory(
 	ctx context.Context,
 	receipts []organization.ArchiveOrganizationReceipt,
 	organizationJobs map[string]job.State,
+	transcriptionJobs map[string][]job.State,
 ) (map[string]*driveWorkHistory, error) {
 	result := make(map[string]*driveWorkHistory)
 	seenPackages := make(map[string]bool)
@@ -434,6 +460,7 @@ func (service *Service) workHistory(
 			if !found || !completedJob(jobState) {
 				continue
 			}
+			proofs := workPublicationEvidence(receipt.ID, decision, jobState, transcriptionJobs[receipt.ID+"\x00"+coordinated.Folder])
 			for _, pkg := range storedOutputs(decision, jobState) {
 				output := pkg.output
 				if seenPackages[output.ID] || pkg.presentation.VideoFileName == "" {
@@ -451,7 +478,8 @@ func (service *Service) workHistory(
 				}
 				seenPackages[output.ID] = true
 				history.completed = append(history.completed, CompletedWorkView{
-					ArchiveRunID: receipt.ID, Folder: decision.Folder, JobID: jobState.ID,
+					WorkPublicationEvidence: proofs[output.ID],
+					ArchiveRunID:            receipt.ID, Folder: decision.Folder, JobID: jobState.ID,
 					Disposition: decision.Disposition, ProfileReference: pkg.profile,
 					SourceVideoCount: len(pkg.originalIDs), ArchiveStorageID: output.StorageID,
 					ArchivePackageID: output.ID, ArchiveDate: pkg.presentation.ArchiveDate,
@@ -603,7 +631,7 @@ func (service *Service) mergeInventory(ctx context.Context, drives map[string]*p
 		state.view.DiscoveryGap = observation.DiscoveryGap
 		state.view.FolderDiscoveryRevision = observation.DiscoveryRevision
 		state.view.DiscoveredFileCount = 0
-		contexts := organization.InspectListing(observation)
+		contexts := service.classificationRules.InspectListing(candidate.VolumeID, observation)
 		originals := make(organization.CameraOriginalIndex)
 		if observation.DiscoveryState == vocabulary.FolderDiscoveryReady {
 			state.view.DiscoveredDirectories = observation.Directories
@@ -623,7 +651,7 @@ func (service *Service) mergeInventory(ctx context.Context, drives map[string]*p
 				})
 				originalNames = append(originalNames, video.FileName)
 			}
-			role := organization.AssessSourceRole(folder.Folder, originalNames)
+			role := service.classificationRules.AssessSourceRole(folder.Folder, originalNames)
 			if role.Role == organization.RoleProxy {
 				for i, video := range videos {
 					if original := originals.Match(video.RelativePath, video.SizeBytes); original != "" {
@@ -640,6 +668,7 @@ func (service *Service) mergeInventory(ctx context.Context, drives map[string]*p
 			if context := contexts[folder.Folder]; context != nil {
 				view.CopyCandidates = context.CopyCandidates
 				view.EventPreview = context.Preview
+				view.Placement = context.Placement
 				for i, v := range videos {
 					switch {
 					case v.MatchedOriginal != "":
@@ -652,11 +681,27 @@ func (service *Service) mergeInventory(ctx context.Context, drives map[string]*p
 				}
 			}
 			if preview, previewErr := archive.PreviewFlatPackage(previewDate, folder.Folder, originalNames, folder.VideoCount); previewErr == nil {
+				if view.Placement != nil && view.EventPreview != nil {
+					p := view.Placement
+					first := p.Output(folder.Folder, videos[0].RelativePath)
+					preview.FirstIndividualDirectoryPattern, preview.FirstIndividualVideoFileName = p.Directory, first.Video
+					preview.CombinedDirectoryPattern, preview.CombinedVideoFileName = p.Directory, view.EventPreview.Video
+					if view.EventPreview.Video == first.Video {
+						preview.MinimumResultCount = folder.VideoCount
+					}
+				}
 				view.ExpectedResult = preview
 			}
 			state.view.DiscoveredFileCount += folder.VideoCount
 			state.discoveredFolders[folder.Folder] = view
 			if scoped, exists := state.folders[folder.Folder]; exists && state.view.ArchiveRunID != "" {
+				if scoped.VideoCountUnknown {
+					if scoped.InputRevision != observation.DiscoveryRevision || observation.DiscoveryState != vocabulary.FolderDiscoveryReady ||
+						state.view.WorkerID != candidate.WorkerID || state.view.SourceStorageID != candidate.StorageID {
+						continue
+					}
+					scoped.VideoCountUnknown = false
+				}
 				if scoped.InputRevision != observation.DiscoveryRevision && len(scoped.Videos) > 0 && scoped.Videos[0].RenderSelection != nil {
 					continue
 				}
@@ -704,6 +749,19 @@ func (service *Service) mergeInventory(ctx context.Context, drives map[string]*p
 		if state.view.ArchiveRunID == "" {
 			state.view.InputRevision = observation.DiscoveryRevision
 			state.view.FileCount = state.view.DiscoveredFileCount
+		} else if state.view.FileCountUnknown {
+			// Before the organization receipt, only the selected folders in the
+			// same discovery revision establish the run's file count.
+			measured, files := 0, 0
+			for _, folder := range state.folders {
+				if !folder.VideoCountUnknown {
+					measured++
+					files += folder.VideoCount
+				}
+			}
+			if measured == len(state.folders) {
+				state.view.FileCount, state.view.FileCountUnknown = files, false
+			}
 		}
 	}
 	for _, state := range drives {
@@ -853,8 +911,13 @@ func classificationAssets(decision organization.OrganizationDecision) []Classifi
 	assets := make([]ClassificationAssetView, 0, len(decision.Inputs))
 	for _, input := range decision.Inputs {
 		inspection := input.Inspection
+		hint := input.MetadataHint
+		if decision.ClassificationRulesSHA256 == "" {
+			hint = organization.SourceMetadataHint(decision.Folder, inspection)
+		}
 		assets = append(assets, ClassificationAssetView{
-			RenderSelection: input.RenderSelection, MatchedOriginal: input.MatchedOriginal, InspectionID: inspection.ID, MetadataHint: organization.SourceMetadataHint(decision.Folder, inspection),
+			SpeechAssessment: inspection.SpeechAssessment,
+			RenderSelection:  input.RenderSelection, MatchedOriginal: input.MatchedOriginal, InspectionID: inspection.ID, MetadataHint: hint,
 			OriginalAssetID: input.OriginalAssetID, RelativePath: input.RelativePath,
 			Checksum: inspection.OriginalChecksum, DurationMillis: inspection.DurationMillis,
 			SizeBytes: inspection.SizeBytes, BitRate: inspection.BitRate,
@@ -1178,6 +1241,9 @@ func TranscriptQualities(state job.State) []TranscriptQualityView {
 			}
 			quality := output.TranscriptQuality
 			result = append(result, TranscriptQualityView{
+				UndecodableTextCount: quality.UndecodableTextCount, UndecodablePositionsMillis: append([]int64(nil), quality.UndecodablePositionsMillis...),
+				UnresolvedTimingCount: quality.UnresolvedTimingCount, UnresolvedPositionsMillis: append([]int64(nil), quality.UnresolvedPositionsMillis...),
+				RepeatedRunCount: quality.RepeatedRunCount, RepeatedPositionsMillis: append([]int64(nil), quality.RepeatedPositionsMillis...),
 				TranscriptID: output.ID, OriginalAssetID: originals[output.ID], State: quality.State,
 				Reasons:        append([]transcription.QualityReason(nil), quality.Reasons...),
 				DurationMillis: quality.DurationMillis, SegmentCount: quality.SegmentCount,

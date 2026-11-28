@@ -16,11 +16,18 @@ const (
 	ProgressExecuting       ProgressStatus = "EXECUTING"
 	ProgressCheckingOutputs ProgressStatus = "CHECKING_OUTPUTS"
 	ProgressProcessing      ProgressStatus = "PROCESSING"
+	ProgressInspecting      ProgressStatus = "INSPECTING"
 	ProgressPosition        ProgressStatus = "OUTPUT_POSITION"
 	ProgressPlanned         ProgressStatus = "PLANNED"
 	ProgressStarted         ProgressStatus = "STARTED"
 	ProgressCompleted       ProgressStatus = "COMPLETED"
 	ProgressFailed          ProgressStatus = "FAILED"
+)
+
+const (
+	InspectionOriginalCheck    = "ORIGINAL_CHECK"
+	InspectionSpeechAssessment = "SPEECH_ASSESSMENT"
+	InspectionFileComplete     = "FILE_COMPLETE"
 )
 
 // ProgressUpdate is a transport-safe observation emitted by an executing
@@ -34,6 +41,10 @@ type ProgressUpdate struct {
 	ProcessPercent    uint32         `json:"process_percent,omitempty"`
 	InputIndex        uint32         `json:"input_index,omitempty"`
 	InputCount        uint32         `json:"input_count,omitempty"`
+	InspectionPhase   string         `json:"inspection_phase,omitempty"`
+	SpeechRequired    uint32         `json:"speech_required,omitempty"`
+	SpeechSkipped     uint32         `json:"speech_skipped,omitempty"`
+	SpeechReview      uint32         `json:"speech_review,omitempty"`
 	ChunkIndex        uint32         `json:"chunk_index"`
 	ChunkCount        uint32         `json:"chunk_count"`
 	SourceStartMillis int64          `json:"source_start_millis"`
@@ -50,7 +61,15 @@ func (update ProgressUpdate) StepFraction() float64 {
 	if update.InputCount == 0 {
 		return update.Progress
 	}
+	if update.Status == ProgressInspecting {
+		return float64(update.InspectionCompleted()) / float64(update.InputCount)
+	}
 	return (float64(update.InputIndex-1) + update.Progress) / float64(update.InputCount)
+}
+
+// InspectionCompleted sums in a wider type so invalid wire counts cannot wrap.
+func (update ProgressUpdate) InspectionCompleted() uint64 {
+	return uint64(update.SpeechRequired) + uint64(update.SpeechSkipped) + uint64(update.SpeechReview)
 }
 
 func (update ProgressUpdate) Validate() error {
@@ -64,6 +83,30 @@ func (update ProgressUpdate) Validate() error {
 		return nil
 	}
 	if (update.InputIndex == 0) != (update.InputCount == 0) || update.InputIndex > update.InputCount {
+		return ErrInvalidProgress
+	}
+	if update.Status == ProgressInspecting {
+		if update.Operation != OperationInspectMedia || update.InputIndex == 0 || update.Progress != 0 ||
+			update.OutputMillis != 0 || update.ProcessPercent != 0 || update.ChunkIndex != 0 || update.ChunkCount != 0 ||
+			update.SourceStartMillis != 0 || update.SourceEndMillis != 0 {
+			return ErrInvalidProgress
+		}
+		completed := update.InspectionCompleted()
+		switch update.InspectionPhase {
+		case InspectionOriginalCheck, InspectionSpeechAssessment:
+			if completed != uint64(update.InputIndex-1) {
+				return ErrInvalidProgress
+			}
+		case InspectionFileComplete:
+			if completed != uint64(update.InputIndex) {
+				return ErrInvalidProgress
+			}
+		default:
+			return ErrInvalidProgress
+		}
+		return nil
+	}
+	if update.InspectionPhase != "" || update.InspectionCompleted() != 0 {
 		return ErrInvalidProgress
 	}
 	if update.Status == ProgressPosition {

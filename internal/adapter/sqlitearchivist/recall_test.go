@@ -7,8 +7,10 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
+	"videoarchive/internal/adapter/sqliteevidence"
 
 	"videoarchive/internal/application/archivistcontrol"
 	"videoarchive/internal/core/archivistruntime"
@@ -19,7 +21,8 @@ import (
 func TestArchiveRunRecallQueuesOneSystemTurnPerTriggerWhileHostIsOffline(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 10, 31, 15, 0, 0, 0, time.UTC)
-	store, err := Open(filepath.Join(t.TempDir(), "archivist.db"))
+	path := filepath.Join(t.TempDir(), "archivist.db")
+	store, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,6 +36,13 @@ func TestArchiveRunRecallQueuesOneSystemTurnPerTriggerWhileHostIsOffline(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
+	evidence, err := sqliteevidence.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer evidence.Close()
+	service.SetEvidenceSink(evidence)
+
 	if _, err := service.CreateSession(ctx, archivistruntime.SessionSpec{
 		ID: "SESSION-1", ArchivistHostID: "HOST-1", Backend: vocabulary.RuntimeEmbeddedCore,
 		CLIID: "codex", WorkspaceRootID: "video-project",
@@ -105,6 +115,15 @@ func TestArchiveRunRecallQueuesOneSystemTurnPerTriggerWhileHostIsOffline(t *test
 			systemTurns++
 		}
 	}
+	receipts, err := evidence.ByTarget(ctx, "ARCHIVE-RUN-1")
+	if err != nil || len(receipts) != systemTurns {
+		t.Fatal(receipts, err)
+	}
+	for _, e := range receipts {
+		if e.CapabilityName != "archive.archivist.recall" || e.SessionID != "SESSION-1" || e.TurnID == "" || !slices.Contains(e.ResultIDs, e.TurnID) || e.Outcome != "SUCCEEDED" {
+			t.Fatal(e)
+		}
+	}
 	if systemTurns != 3 {
 		t.Fatalf("projection triggers were not deduplicated: turns=%+v", turns)
 	}
@@ -132,7 +151,8 @@ func TestArchiveRunRecallQueuesOneSystemTurnPerTriggerWhileHostIsOffline(t *test
 func TestAdvisoryTurnPersistsPolicyAndDeduplicatesDriveFingerprintAcrossSessions(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 11, 15, 15, 0, 0, 0, time.UTC)
-	store, err := Open(filepath.Join(t.TempDir(), "archivist.db"))
+	path := filepath.Join(t.TempDir(), "archivist.db")
+	store, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,6 +166,13 @@ func TestAdvisoryTurnPersistsPolicyAndDeduplicatesDriveFingerprintAcrossSessions
 	if err != nil {
 		t.Fatal(err)
 	}
+	evidence, err := sqliteevidence.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer evidence.Close()
+	service.SetEvidenceSink(evidence)
+
 	for _, sessionID := range []string{"SESSION-1", "SESSION-2"} {
 		if _, err := service.CreateSession(ctx, archivistruntime.SessionSpec{
 			ID: sessionID, ArchivistHostID: "HOST-1", Backend: vocabulary.RuntimeEmbeddedCore,
@@ -166,6 +193,10 @@ func TestAdvisoryTurnPersistsPolicyAndDeduplicatesDriveFingerprintAcrossSessions
 	second, replayed, err := service.HandleAdvisoryEvent(ctx, event)
 	if err != nil || !replayed || second.Turn.ID != first.Turn.ID || second.Turn.SessionID != "SESSION-1" {
 		t.Fatalf("drive advisory was not globally deduplicated: first=%+v second=%+v replayed=%v err=%v", first, second, replayed, err)
+	}
+	receipts, err := evidence.ByTarget(ctx, "SESSION-1")
+	if err != nil || len(receipts) != 1 || receipts[0].CapabilityName != "archive.archivist.advisory" || receipts[0].TurnID != first.Turn.ID || !slices.Contains(receipts[0].InputIDs, event.TriggerID) || !slices.Contains(receipts[0].ResultIDs, first.Turn.ID) {
+		t.Fatal(receipts, err)
 	}
 	stored, err := store.Turn(ctx, first.Turn.ID)
 	if err != nil || stored.Turn.ToolPolicy.Effective() != archivistruntime.ToolPolicyAdvisory ||

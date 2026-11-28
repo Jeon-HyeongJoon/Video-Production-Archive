@@ -22,6 +22,7 @@ import (
 )
 
 var ErrCatalogReconciliation = errors.New("archive catalog reconciliation failed")
+var ErrCatalogReviewStale = errors.New("archive catalog verification no longer matches the destination")
 
 type ConsistencyState string
 
@@ -72,6 +73,7 @@ type Verification struct {
 	VolumeID         string              `json:"volume_id,omitempty"`
 	Coverage         Coverage            `json:"coverage"`
 	CatalogSHA256    string              `json:"catalog_sha256,omitempty"`
+	RebuiltSHA256    string              `json:"rebuilt_catalog_sha256,omitempty"`
 	ArchiveStorageID string              `json:"archive_storage_id,omitempty"`
 	ObservedAt       time.Time           `json:"observed_at,omitzero"`
 	Entries          []VerificationEntry `json:"entries"`
@@ -156,14 +158,31 @@ func (publisher *Publisher) PublishPackageRowsMerged(rows []PackageRow, temporar
 	}
 	changed := false
 	for _, row := range normalized {
+		if row.LayoutVersion == archive.PackageLayoutEventFolder {
+			r := Reconciler{root: publisher.root}
+			current, err := r.currentRow(row)
+			if err != nil || !samePackageRow(current, row) {
+				return organization.ArchiveCatalog{}, errors.Join(ErrCatalogReconciliation, err)
+			}
+		}
 		if prior, found := merged[row.PackageID]; found {
+			if prior.LayoutVersion == archive.PackageLayoutCompactResultFolder && prior.Revision == row.Revision &&
+				prior.ArchiveState == archive.PackageStored && row.ArchiveState == archive.PackageCommitted {
+				prior.ArchiveState = archive.PackageCommitted
+				current, err := (&Reconciler{root: publisher.root}).currentRow(row)
+				if err != nil || !samePackageRow(prior, row) || !samePackageRow(current, row) {
+					return organization.ArchiveCatalog{}, errors.Join(ErrCatalogReconciliation, err)
+				}
+				merged[row.PackageID], changed = row, true
+				continue
+			}
 			if prior.Revision > row.Revision || (prior.Revision == row.Revision && !samePackageRow(prior, row)) {
 				return organization.ArchiveCatalog{}, ErrCatalogReconciliation
 			}
 			if row.Revision == prior.Revision {
 				continue
 			}
-			if row.Revision > prior.Revision {
+			if row.Revision > prior.Revision && row.LayoutVersion != archive.PackageLayoutEventFolder {
 				r := Reconciler{root: publisher.root}
 				current, err := r.currentRow(row)
 				if err != nil || !samePackageRow(current, row) {
@@ -263,7 +282,13 @@ func (reconciler *Reconciler) Verify() (Verification, error) {
 		coverage.State = "INCOMPLETE"
 		coverage.Issues = append(coverage.Issues, err.Error())
 	}
-	return compareRows(packages, rows, invalid, coverage, after), nil
+	report := compareRows(packages, rows, invalid, coverage, after)
+	if report.Coverage.State == "COMPLETE" && len(packages) > 0 && len(invalid) == 0 {
+		if payload, err := encodePackageRows(packages); err == nil {
+			report.RebuiltSHA256 = payloadDigest(payload)
+		}
+	}
+	return report, nil
 }
 
 func compareRows(packages, rows []PackageRow, invalid []VerificationEntry, coverage Coverage, digest string) Verification {
@@ -344,6 +369,17 @@ func (reconciler *Reconciler) Rebuild() (organization.ArchiveCatalog, error) {
 }
 
 func (reconciler *Reconciler) RebuildWithEvidence() (RebuildEvidence, error) {
+	return reconciler.rebuild(nil)
+}
+
+func (reconciler *Reconciler) RebuildAfterVerification(reviewed Verification) (RebuildEvidence, error) {
+	if reviewed.Coverage.State != "COMPLETE" || reviewed.RebuiltSHA256 == "" {
+		return RebuildEvidence{}, ErrCatalogReviewStale
+	}
+	return reconciler.rebuild(&reviewed)
+}
+
+func (reconciler *Reconciler) rebuild(reviewed *Verification) (RebuildEvidence, error) {
 	before, err := reconciler.catalogDigest()
 	if err != nil {
 		return RebuildEvidence{}, err
@@ -377,6 +413,27 @@ func (reconciler *Reconciler) RebuildWithEvidence() (RebuildEvidence, error) {
 		return RebuildEvidence{}, err
 	}
 	defer lock.Close()
+	if reviewed != nil {
+		payload, err := encodePackageRows(packages)
+		if err != nil || payloadDigest(payload) != reviewed.RebuiltSHA256 {
+			return repair, ErrCatalogReviewStale
+		}
+		if err := reconciler.stable(coverage); err != nil {
+			return repair, errors.Join(ErrCatalogReviewStale, err)
+		}
+		current, err := reconciler.catalogDigest()
+		if err != nil || current != before {
+			return repair, errors.Join(ErrCatalogReviewStale, err)
+		}
+		if current == reviewed.RebuiltSHA256 && repair.Before.Current() {
+			repair.After = repair.Before
+			repair.Catalog = publishedCatalog(packages, "archive-catalog.csv", current)
+			return repair, nil
+		}
+		if current != reviewed.CatalogSHA256 {
+			return repair, ErrCatalogReviewStale
+		}
+	}
 	publisher := &Publisher{root: reconciler.root, beforeReplace: func() error {
 		if reconciler.beforeReplace != nil {
 			if err := reconciler.beforeReplace(); err != nil {

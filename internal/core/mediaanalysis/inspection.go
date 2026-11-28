@@ -39,22 +39,26 @@ type AudioStream struct {
 	ChannelLayout string `json:"channel_layout,omitempty"`
 }
 
+const StreamHeaders = "FFPROBE_STREAM_HEADERS"
+
 // MediaInspection is an append-only technical record bound to the immutable bytes
 // of an OriginalAsset by both ID and checksum.
 type MediaInspection struct {
-	ID                 string        `json:"id"`
-	OriginalAssetID    string        `json:"original_asset_id"`
-	OriginalChecksum   string        `json:"original_checksum"`
-	Containers         []string      `json:"containers"`
-	DurationMillis     int64         `json:"duration_millis"`
-	SizeBytes          int64         `json:"size_bytes"`
-	BitRate            int64         `json:"bit_rate"`
-	ContainerCreatedAt time.Time     `json:"container_created_at,omitempty"`
-	VideoStreams       []VideoStream `json:"video_streams"`
-	AudioStreams       []AudioStream `json:"audio_streams"`
-	ProcessorVersion   string        `json:"processor_version"`
-	ObservedBy         string        `json:"observed_by"`
-	InspectedAt        time.Time     `json:"inspected_at"`
+	Method             string            `json:"method,omitempty"`
+	ID                 string            `json:"id"`
+	OriginalAssetID    string            `json:"original_asset_id"`
+	OriginalChecksum   string            `json:"original_checksum"`
+	Containers         []string          `json:"containers"`
+	DurationMillis     int64             `json:"duration_millis"`
+	SizeBytes          int64             `json:"size_bytes"`
+	BitRate            int64             `json:"bit_rate"`
+	ContainerCreatedAt time.Time         `json:"container_created_at,omitempty"`
+	VideoStreams       []VideoStream     `json:"video_streams"`
+	AudioStreams       []AudioStream     `json:"audio_streams"`
+	SpeechAssessment   *SpeechAssessment `json:"speech_assessment,omitempty"`
+	ProcessorVersion   string            `json:"processor_version"`
+	ObservedBy         string            `json:"observed_by"`
+	InspectedAt        time.Time         `json:"inspected_at"`
 }
 
 func NewMediaInspection(source MediaInspection) (MediaInspection, error) {
@@ -70,6 +74,18 @@ func NewMediaInspection(source MediaInspection) (MediaInspection, error) {
 	inspection.Containers = normalizeContainers(source.Containers)
 	inspection.VideoStreams = append([]VideoStream(nil), source.VideoStreams...)
 	inspection.AudioStreams = append([]AudioStream(nil), source.AudioStreams...)
+	if source.SpeechAssessment != nil {
+		assessment := *source.SpeechAssessment
+		assessment.SpeechRanges = append([]SpeechRange(nil), assessment.SpeechRanges...)
+		if !assessment.valid(source.AudioStreams) {
+			return MediaInspection{}, ErrInvalidInspection
+		}
+		if assessment.FirstSpeechMillis != nil {
+			first := *assessment.FirstSpeechMillis
+			assessment.FirstSpeechMillis = &first
+		}
+		inspection.SpeechAssessment = &assessment
+	}
 
 	indexes := make(map[int]bool, len(inspection.VideoStreams)+len(inspection.AudioStreams))
 	for index := range inspection.VideoStreams {
@@ -97,7 +113,7 @@ func NewMediaInspection(source MediaInspection) (MediaInspection, error) {
 	sort.Slice(inspection.VideoStreams, func(i, j int) bool { return inspection.VideoStreams[i].Index < inspection.VideoStreams[j].Index })
 	sort.Slice(inspection.AudioStreams, func(i, j int) bool { return inspection.AudioStreams[i].Index < inspection.AudioStreams[j].Index })
 
-	if inspection.ID == "" || inspection.OriginalAssetID == "" || !sha256Pattern.MatchString(inspection.OriginalChecksum) ||
+	if (inspection.Method != "" && inspection.Method != StreamHeaders) || inspection.ID == "" || inspection.OriginalAssetID == "" || !sha256Pattern.MatchString(inspection.OriginalChecksum) ||
 		len(inspection.Containers) == 0 || inspection.DurationMillis <= 0 || inspection.SizeBytes <= 0 || inspection.BitRate < 0 ||
 		len(inspection.VideoStreams) == 0 || inspection.ProcessorVersion == "" || inspection.ObservedBy == "" || inspection.InspectedAt.IsZero() {
 		return MediaInspection{}, ErrInvalidInspection

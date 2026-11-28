@@ -15,6 +15,7 @@ import (
 
 	"videoarchive/internal/core/archivistruntime"
 	"videoarchive/internal/core/config"
+	"videoarchive/internal/core/organization"
 	"videoarchive/internal/core/security"
 	"videoarchive/internal/core/storage"
 	"videoarchive/internal/core/vocabulary"
@@ -38,6 +39,7 @@ type Configuration struct {
 	ArchivistHostTasks    map[string]string
 	Storages              []storage.Topology
 	ArchiveOrganization   *ArchiveOrganizationConfiguration
+	ClassificationRules   *organization.ClassificationRules
 }
 
 type LocalToolConfiguration struct {
@@ -50,8 +52,9 @@ type ArchiveOrganizationConfiguration struct {
 }
 
 type document struct {
-	SchemaVersion uint32 `yaml:"schema_version"`
-	Database      struct {
+	ClassificationRulesFile yaml.Node `yaml:"classification_rules_file"`
+	SchemaVersion           uint32    `yaml:"schema_version"`
+	Database                struct {
 		Path string `yaml:"path"`
 	} `yaml:"database"`
 	Server struct {
@@ -303,13 +306,33 @@ func normalize(configurationPath string, source document) (Configuration, error)
 			Executable: filepath.Clean(executable), Version: version,
 		}}
 	}
+	rulesYAML := []byte(organization.DefaultClassificationYAML())
+	rulesSource := "embedded v4"
+	if field := source.ClassificationRulesFile; field.Kind != 0 {
+		name := strings.TrimSpace(field.Value)
+		if field.Kind != yaml.ScalarNode || field.ShortTag() != "!!str" || name == "" {
+			return Configuration{}, fmt.Errorf("%w: classification_rules_file must be a file path", ErrInvalidConfiguration)
+		}
+		if !filepath.IsAbs(name) {
+			name = filepath.Join(filepath.Dir(configurationPath), name)
+		}
+		content, err := os.ReadFile(name)
+		if err != nil {
+			return Configuration{}, fmt.Errorf("%w: classification_rules_file: %w", ErrInvalidConfiguration, err)
+		}
+		rulesYAML, rulesSource = content, name
+	}
+	rules, err := organization.ParseClassificationRules(rulesYAML)
+	if err != nil {
+		return Configuration{}, fmt.Errorf("%w: classification_rules_file %s: %w", ErrInvalidConfiguration, rulesSource, err)
+	}
 	return Configuration{
 		SchemaVersion: source.SchemaVersion, DatabasePath: databasePath, Settings: settings,
 		Access:         security.AccessConfig{Mode: settings.AuthMode, AllowedNetworks: allowedNetworks},
 		AllowedOrigins: allowedOrigins, TrustedProxies: trustedProxies,
 		HeartbeatTTL: heartbeatTTL, RuntimeHeartbeatTTL: runtimeHeartbeatTTL, ArchivistTurnLeaseTTL: archivistTurnLeaseTTL,
 		Workers: workers, ArchivistHosts: archivistHosts, ArchivistHostTasks: archivistHostTasks,
-		Storages: storages, ArchiveOrganization: archiveIntake,
+		Storages: storages, ArchiveOrganization: archiveIntake, ClassificationRules: rules,
 	}, nil
 }
 

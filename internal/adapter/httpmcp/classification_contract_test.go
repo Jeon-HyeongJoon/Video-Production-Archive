@@ -88,7 +88,7 @@ func TestArchiveRunStatusReportsEventOutputWorkEvidence(t *testing.T) {
 		checkPublishedEventOutputs(t, "촬영물/391216-행사/카드1", "PGM-녹화.MP4", organization.RoleRecording)
 	})
 	state := holdReviewDriveState(t)
-	const facts = `{"EventOutputEvidence":[{"archive_run_id":"ARCHIVE-RUN-1","input_revision":7,"relative_video":"행사/PGM.mp4","stage":"RENDERING","completed":20,"total":60,"unit":"seconds","basis":["progress-7"]},{"archive_run_id":"ARCHIVE-RUN-1","input_revision":7,"relative_video":"행사/천장캠.mp4","stage":"FAILED","cause_code":"ENCODER_UNAVAILABLE","basis":["failure-3"]},{"archive_run_id":"ARCHIVE-RUN-1","input_revision":7,"relative_video":"행사/측면캠.mp4","stage":"STORED","basis":["qc-4","manifest-4"]},{"archive_run_id":"ARCHIVE-RUN-1","input_revision":7,"relative_video":"행사/VJ.mp4","stage":"SUBTITLE_REVIEW","cause_code":"INVALID_UTF8","issue_count":10,"basis":["native-caption-9"]}]}`
+	const facts = `{"EventOutputEvidence":[{"archive_run_id":"ARCHIVE-RUN-1","input_revision":7,"relative_video":"행사/PGM.mp4","stage":"RENDERING","completed":20,"total":60,"unit":"seconds","basis":["progress-7"]},{"archive_run_id":"ARCHIVE-RUN-1","input_revision":7,"relative_video":"행사/천장캠.mp4","stage":"FAILED","cause_code":"ENCODER_UNAVAILABLE","basis":["failure-3"]},{"archive_run_id":"ARCHIVE-RUN-1","input_revision":7,"relative_video":"행사/측면캠.mp4","stage":"STORED","basis":["qc-4","manifest-4"]},{"archive_run_id":"ARCHIVE-RUN-1","input_revision":7,"relative_video":"행사/VJ.mp4","stage":"SUBTITLE_REVIEW","cause_code":"UNRESOLVED_TIMING","unresolved_timing_count":10,"unresolved_positions_millis":[0,730],"issue_count":10,"basis":["native-caption-9"]}]}`
 	if err := json.Unmarshal([]byte(facts), &state.view); err != nil {
 		t.Fatal(err)
 	}
@@ -105,6 +105,7 @@ func TestArchiveRunStatusReportsEventOutputWorkEvidence(t *testing.T) {
 				Unit       string   `json:"unit"`
 				Cause      string   `json:"cause_code"`
 				IssueCount int      `json:"issue_count"`
+				Positions  []int64  `json:"unresolved_positions_millis"`
 				Basis      []string `json:"basis"`
 			} `json:"event_output_evidence"`
 		} `json:"data"`
@@ -126,7 +127,7 @@ func TestArchiveRunStatusReportsEventOutputWorkEvidence(t *testing.T) {
 		case "FAILED":
 			states[o.Stage] = o.Video == "행사/천장캠.mp4" && o.Cause == "ENCODER_UNAVAILABLE" && slices.Equal(o.Basis, []string{"failure-3"})
 		case "SUBTITLE_REVIEW":
-			states[o.Stage] = o.Video == "행사/VJ.mp4" && o.Cause == "INVALID_UTF8" && o.IssueCount == 10 && slices.Equal(o.Basis, []string{"native-caption-9"})
+			states[o.Stage] = o.Video == "행사/VJ.mp4" && o.Cause == "UNRESOLVED_TIMING" && slices.Equal(o.Positions, []int64{0, 730}) && o.IssueCount == 10 && slices.Equal(o.Basis, []string{"native-caption-9"})
 		case "STORED":
 			states[o.Stage] = o.Video == "행사/측면캠.mp4" && slices.Equal(o.Basis, []string{"qc-4", "manifest-4"})
 		}

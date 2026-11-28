@@ -21,6 +21,7 @@ var (
 )
 
 type Policy struct {
+	Rules                         *ClassificationRules `json:"-"`
 	Version                       uint32
 	ShortClipMaxDurationMillis    int64
 	SequenceMinFiles              int
@@ -32,6 +33,12 @@ func DefaultPolicy() Policy {
 }
 
 func (policy Policy) validate() error {
+	if policy.Version == DrivePolicyVersion {
+		if policy.Rules != nil && policy.Rules.digest == "" {
+			return ErrInvalidDecision
+		}
+		return nil
+	}
 	if policy.Version == 0 || policy.Version > DrivePolicyVersion || policy.ShortClipMaxDurationMillis <= 0 || policy.SequenceMinFiles < 2 ||
 		policy.ReadyBitRateTolerancePermille < 0 || policy.ReadyBitRateTolerancePermille > 500 {
 		return ErrInvalidDecision
@@ -40,6 +47,7 @@ func (policy Policy) validate() error {
 }
 
 type Input struct {
+	MetadataHint    string           `json:",omitempty"`
 	RenderSelection *RenderSelection `json:",omitempty"`
 	MatchedOriginal string           `json:",omitempty"`
 	OriginalAssetID string
@@ -71,26 +79,28 @@ const (
 )
 
 type OrganizationDecision struct {
-	ClassificationEvidence  *ClassificationEvidence `json:",omitempty"`
-	EventPreview            *EventPreview           `json:",omitempty"`
-	SourceRole              *SourceRoleEvidence     `json:",omitempty"`
-	ID                      string
-	Sequence                uint64
-	WorkspaceDriveID        string
-	Folder                  string
-	InputRevision           uint64
-	PolicyVersion           uint32
-	Disposition             vocabulary.OrganizationDisposition
-	ProfileReference        string
-	OrderedOriginalAssetIDs []string
-	Inputs                  []Input
-	Actions                 []Action
-	HoldReasons             []vocabulary.OrganizationHoldReason
-	DecidedByType           vocabulary.ActorType
-	DecidedBy               string
-	DecisionReason          string
-	DecisionBasis           []string
-	DecidedAt               time.Time
+	ClassificationRulesSHA256 string                  `json:"classification_rules_sha256,omitempty"`
+	Placement                 *OccasionPlacement      `json:",omitempty"`
+	ClassificationEvidence    *ClassificationEvidence `json:",omitempty"`
+	EventPreview              *EventPreview           `json:",omitempty"`
+	SourceRole                *SourceRoleEvidence     `json:",omitempty"`
+	ID                        string
+	Sequence                  uint64
+	WorkspaceDriveID          string
+	Folder                    string
+	InputRevision             uint64
+	PolicyVersion             uint32
+	Disposition               vocabulary.OrganizationDisposition
+	ProfileReference          string
+	OrderedOriginalAssetIDs   []string
+	Inputs                    []Input
+	Actions                   []Action
+	HoldReasons               []vocabulary.OrganizationHoldReason
+	DecidedByType             vocabulary.ActorType
+	DecidedBy                 string
+	DecisionReason            string
+	DecisionBasis             []string
+	DecidedAt                 time.Time
 }
 
 func Classify(request AutoRequest) (decision OrganizationDecision, err error) {
@@ -109,8 +119,13 @@ func Classify(request AutoRequest) (decision OrganizationDecision, err error) {
 		DecisionReason: "versioned automatic organization policy", DecisionBasis: []string{"policy:" + strconv.FormatUint(uint64(request.Policy.Version), 10)},
 		DecidedAt: request.DecidedAt.UTC(),
 	}
+	var rules *ClassificationRules
+	if request.Policy.Version == DrivePolicyVersion {
+		rules = request.Policy.Rules.effective()
+		decision.ClassificationRulesSHA256 = rules.digest
+	}
 	if request.Policy.Version >= ContextPolicyVersion {
-		request.EventContext.ListingChanged = !request.EventContext.matchesInputs(folder, request.Inputs)
+		request.EventContext.ListingChanged = (rules != nil && request.EventContext.ListingChanged) || !request.EventContext.matchesInputs(folder, request.Inputs)
 		ctx := request.EventContext
 		if ctx.InputRevision != 0 && ctx.InputRevision != request.InputRevision {
 			return OrganizationDecision{}, ErrInvalidDecision
@@ -118,7 +133,7 @@ func Classify(request AutoRequest) (decision OrganizationDecision, err error) {
 		decision.EventPreview = ctx.Preview
 		defer func() {
 			if err == nil {
-				decision.recordHold(ctx, request.Inputs)
+				decision.recordHold(ctx, request.Inputs, rules)
 			}
 		}()
 	}
@@ -145,7 +160,13 @@ func Classify(request AutoRequest) (decision OrganizationDecision, err error) {
 			}
 			names = append(names, path.Base(input.RelativePath))
 		}
-		role := AssessSourceRole(folder, names)
+		role := assessSourceRole(folder, names, rules)
+		if rules != nil {
+			for i := range decision.Inputs {
+				input := &decision.Inputs[i]
+				input.MetadataHint = rules.SourceMetadataHint(folder, input.Inspection)
+			}
+		}
 		if role.Role == RoleProxy {
 			for i, input := range inputs {
 				if original := request.CameraOriginals.Match(input.RelativePath, uint64(input.Inspection.SizeBytes)); original != "" {
@@ -165,15 +186,16 @@ func Classify(request AutoRequest) (decision OrganizationDecision, err error) {
 				return decision, nil
 			}
 			missingEvent := ctx.InputRevision != 0 && ctx.EventFolder == ""
-			if request.Policy.Version == DrivePolicyVersion && (sourceLabel.MatchString(folderKey(folder)) || recordingName.MatchString(folderKey(folder)) || captureLabel.MatchString(folderKey(folder))) {
+			key := folderKey(folder)
+			if rules != nil && (rules.vj.match(key) != "" || rules.recording.match(key) != "" || rules.captureClue(key) != "") {
 				missingEvent = false
 			}
-			if missingEvent || ctx.ListingChanged || len(ctx.ConflictingEventFolders) > 0 || len(ctx.OverlappingPositionFolders) > 0 || ctx.EditorialWitness != "" || editorialPath(folder) {
+			if missingEvent || ctx.ListingChanged || len(ctx.ConflictingEventFolders) > 0 || len(ctx.OverlappingPositionFolders) > 0 || ctx.EditorialWitness != "" || editorialPathForRules(folder, rules) {
 				decision.HoldReasons = []vocabulary.OrganizationHoldReason{vocabulary.OrganizationHoldSourceRole}
 				return decision, nil
 			}
 			if pos, _ := positionBranch(folder, ctx.EventFolder); pos != "" {
-				positionVerified = role.Role == RoleRecording && ctx.InputRevision == request.InputRevision && corroboratedPosition(folder, ctx, inputs)
+				positionVerified = role.Role == RoleRecording && ctx.InputRevision == request.InputRevision && corroboratedPosition(folder, ctx, inputs, rules)
 				if !positionVerified {
 					decision.HoldReasons = []vocabulary.OrganizationHoldReason{vocabulary.OrganizationHoldSourceRole}
 					return decision, nil
@@ -183,7 +205,8 @@ func Classify(request AutoRequest) (decision OrganizationDecision, err error) {
 			}
 		}
 		if request.Policy.Version == DrivePolicyVersion {
-			applyRoleProfiles(&decision, request.Policy, positionVerified)
+			applyRoleProfiles(&decision, rules, positionVerified)
+			decision.pinPlacement(request.EventContext.Placement)
 			return decision, nil
 		}
 		// Multiple recorder files may be consecutive parts or separate channels.
@@ -308,6 +331,7 @@ func normalizeInputs(source []Input) ([]Input, bool) {
 		input := &inputs[index]
 		input.MatchedOriginal = ""
 		input.RenderSelection = nil
+		input.MetadataHint = ""
 		input.OriginalAssetID = strings.TrimSpace(input.OriginalAssetID)
 		input.RelativePath = path.Clean(strings.ReplaceAll(strings.TrimSpace(input.RelativePath), "\\", "/"))
 		normalized, err := mediaanalysis.NewMediaInspection(input.Inspection)
@@ -468,6 +492,15 @@ func cloneInputs(source []Input) []Input {
 			selection := *source[index].RenderSelection
 			values[index].RenderSelection = &selection
 		}
+		if assessment := source[index].Inspection.SpeechAssessment; assessment != nil {
+			copy := *assessment
+			copy.SpeechRanges = append([]mediaanalysis.SpeechRange(nil), assessment.SpeechRanges...)
+			if first := assessment.FirstSpeechMillis; first != nil {
+				millis := *first
+				copy.FirstSpeechMillis = &millis
+			}
+			values[index].Inspection.SpeechAssessment = &copy
+		}
 		values[index].Inspection.Containers = append([]string(nil), values[index].Inspection.Containers...)
 		values[index].Inspection.VideoStreams = append([]mediaanalysis.VideoStream(nil), values[index].Inspection.VideoStreams...)
 		values[index].Inspection.AudioStreams = append([]mediaanalysis.AudioStream(nil), values[index].Inspection.AudioStreams...)
@@ -483,13 +516,32 @@ func PlanFollowUp(decision OrganizationDecision, qcPassed bool) []Action {
 }
 
 func TranscriptionEligible(decision OrganizationDecision, qcPassed bool) bool {
-	if !qcPassed || (decision.Disposition != vocabulary.OrganizationAsIs && decision.Disposition != vocabulary.OrganizationRenderRecordings) {
+	if !qcPassed {
 		return false
 	}
 	for _, input := range decision.Inputs {
-		if len(input.Inspection.AudioStreams) > 0 {
+		if decision.TranscribesInput(input) {
 			return true
 		}
 	}
 	return false
+}
+
+// TranscribesInput uses measured speech for new inspections. Historical decisions
+// without a speech assessment retain the recording eligibility used at intake.
+func (decision OrganizationDecision) TranscribesInput(input Input) bool {
+	if len(input.Inspection.AudioStreams) == 0 || !decision.Disposition.ProducesMedia() {
+		return false
+	}
+	if assessment := input.Inspection.SpeechAssessment; assessment != nil {
+		return assessment.Decision == mediaanalysis.SpeechTranscribe
+	}
+	if decision.Disposition == vocabulary.OrganizationCompileSourceSequence {
+		return false
+	}
+	if input.RenderSelection != nil {
+		return input.RenderSelection.Role == RoleRecording
+	}
+	return decision.PolicyVersion < DrivePolicyVersion && decision.SourceRole != nil &&
+		decision.SourceRole.Role == RoleRecording && decision.SourceRole.Strength == roleExplicit
 }

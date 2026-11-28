@@ -32,9 +32,11 @@ import (
 	"videoarchive/internal/adapter/sqliteevidence"
 	"videoarchive/internal/adapter/sqlitestorage"
 	"videoarchive/internal/adapter/windowstask"
+	"videoarchive/internal/adapter/windowsvolume"
 	"videoarchive/internal/application/archiveintake"
 	"videoarchive/internal/application/archiveintakeworkspace"
 	"videoarchive/internal/application/archiveorganization"
+	"videoarchive/internal/application/archivepreservation"
 	"videoarchive/internal/application/archivetranscription"
 	"videoarchive/internal/application/archivework"
 	"videoarchive/internal/application/archiveworkspace"
@@ -171,6 +173,7 @@ func OpenWithDependencies(ctx context.Context, configuration bootconfig.Configur
 	if err != nil {
 		return fail(err)
 	}
+	queries.SetStepObservationReader(commandStore)
 	jobHandler, err := job.NewHandler(dependencies.Now)
 	if err != nil {
 		return fail(err)
@@ -213,7 +216,9 @@ func OpenWithDependencies(ctx context.Context, configuration bootconfig.Configur
 	}
 	archiveIntakeWorkspace, err := archiveintakeworkspace.New(
 		organizationStore, commandStore,
+		archiveintakeworkspace.WithArchiveStateReader(commandStore),
 		archiveintakeworkspace.WithIntakeSessions(archiveIntakeRepository),
+		archiveintakeworkspace.WithClassificationRules(configuration.ClassificationRules),
 		archiveintakeworkspace.WithInventory(archiveIntakeRepository, storageRepository, workerRegistry, dependencies.Now),
 		archiveintakeworkspace.WithResolvedFolderStarter(resolvedFolders),
 	)
@@ -265,7 +270,7 @@ func OpenWithDependencies(ctx context.Context, configuration bootconfig.Configur
 	}
 	archiveRuns, err := archiveorganization.NewStartService(
 		archiveIntakeRepository, storageRepository, workerRegistry, catalogStore, organizationStore,
-		coordinatorJobBus{service: jobCommands}, batchCommands, commandStore, analyzerFactory, dependencies.Now,
+		coordinatorJobBus{service: jobCommands}, batchCommands, commandStore, analyzerFactory, dependencies.ArchiveIntakeAnalyzers == nil, configuration.ClassificationRules, dependencies.Now,
 	)
 	if err != nil {
 		return fail(err)
@@ -300,6 +305,7 @@ func OpenWithDependencies(ctx context.Context, configuration bootconfig.Configur
 	if err != nil {
 		return fail(err)
 	}
+	workerExecution.SetEvidenceSink(runtime.evidence)
 	runtime.workerExecution = workerExecution
 	volumeInventory, err := archiveintake.NewInventoryService(archiveIntakeRepository)
 	if err != nil {
@@ -316,6 +322,7 @@ func OpenWithDependencies(ctx context.Context, configuration bootconfig.Configur
 	if err != nil {
 		return fail(err)
 	}
+	archivists.SetEvidenceSink(runtime.evidence)
 	runtime.archivists = archivists
 	workDiagnostics, err := workdiagnostics.New(workQueries, queries, workerCapacity, commandStore, dependencies.Now, 10*time.Minute)
 	if err != nil {
@@ -327,7 +334,7 @@ func OpenWithDependencies(ctx context.Context, configuration bootconfig.Configur
 		return fail(err)
 	}
 	systemStatus.SetDestinationReaders(storageRepository, commandStore)
-	systemStatus.SetCapabilityReader(runtime.evidence)
+	systemStatus.SetCapabilityReader(sqliteevidence.ControlReader{Primary: runtime.evidence, ControlDB: configuration.DatabasePath})
 	workRecovery, err := workrecovery.New(workDiagnostics, jobCommands, commandStore)
 	if err != nil {
 		return fail(err)
@@ -371,6 +378,7 @@ func OpenWithDependencies(ctx context.Context, configuration bootconfig.Configur
 		mcpArchiveTranscriptions = archiveTranscriptions
 	}
 	mcpHandler, err := httpmcp.New(httpmcp.Configuration{
+		Evidence:   runtime.evidence,
 		Work:       workQueries,
 		Archivists: archivists, Catalog: catalogStore, ArchiveWorkspace: queries, Commands: jobCommands,
 		Drives: mcpArchiveIntake, IntakeSelector: mcpArchiveIntakeSelector,
@@ -385,7 +393,9 @@ func OpenWithDependencies(ctx context.Context, configuration bootconfig.Configur
 	}
 	runtime.mcpHandler = mcpHandler
 	handler, err := httpcontrol.New(httpcontrol.Configuration{
-		Access: configuration.Access, TrustedProxies: configuration.TrustedProxies,
+		Evidence: runtime.evidence, Now: runtime.now,
+		Preservation: &archivepreservation.Service{Store: commandStore, Storages: configuration.Storages, Device: windowsvolume.PreservationDevice},
+		Access:       configuration.Access, TrustedProxies: configuration.TrustedProxies,
 		Catalog: catalogStore, ArchiveWorkspace: queries, ArchiveWork: workQueries, Notifications: notificationsse.New(&notification.Feed{}),
 		Commands: jobCommands, WorkerAPI: workerAPI, Workers: workerCapacity,
 		ArchivistAPI: archivistAPI, Archivists: archivists, ArchivistHostActivation: hostActivation,
@@ -480,7 +490,7 @@ func (runtime *Runtime) monitorArchivistAdvisories(ctx context.Context) {
 	}
 	health := newMonitorHealth(runtime.commands, runtime.now)
 	evaluate := func() {
-		health.observe(ctx, monitorKey{operation: "ARCHIVIST_ADVISORY"}, 0, runtime.archivistAdvisories.Evaluate(ctx))
+		health.observe(ctx, monitorKey{operation: "ARCHIVIST_ADVISORY"}, 0, runtime.now(), runtime.archivistAdvisories.Evaluate(ctx))
 	}
 	evaluate()
 	// Inventory commits wake this monitor immediately. The low-frequency tick
@@ -536,7 +546,7 @@ func monitorCause(err error) string {
 		return "CAUSE_UNCLASSIFIED"
 	}
 }
-func (health *monitorHealth) observe(ctx context.Context, key monitorKey, revision uint64, err error) {
+func (health *monitorHealth) observe(ctx context.Context, key monitorKey, revision uint64, started time.Time, err error) {
 	cause := monitorCause(err)
 	if ctx.Err() != nil {
 		return
@@ -544,7 +554,7 @@ func (health *monitorHealth) observe(ctx context.Context, key monitorKey, revisi
 	if last, known := health.last[key]; known && last == cause {
 		return
 	}
-	changed, persistErr := health.store.RecordMonitorTransition(ctx, key.operation, key.runID, revision, cause, health.now().UTC())
+	changed, persistErr := health.store.RecordMonitorTransition(ctx, key.operation, key.runID, revision, cause, started, health.now().UTC())
 	if persistErr != nil {
 		if ctx.Err() == nil && !health.writeFailed {
 			slog.Warn("Control monitor evidence write failed", "operation", key.operation)
@@ -577,8 +587,9 @@ func (runtime *Runtime) monitorArchiveRuns(ctx context.Context) {
 	}
 	health := newMonitorHealth(runtime.commands, runtime.now)
 	project := func() {
+		projectionStarted := runtime.now()
 		views, err := runtime.archiveIntakeWorkspace.Projection(ctx)
-		health.observe(ctx, monitorKey{operation: "ARCHIVE_RUN_PROJECTION"}, 0, err)
+		health.observe(ctx, monitorKey{operation: "ARCHIVE_RUN_PROJECTION"}, 0, projectionStarted, err)
 		if err != nil {
 			return
 		}
@@ -591,13 +602,14 @@ func (runtime *Runtime) monitorArchiveRuns(ctx context.Context) {
 			// Preserve the stage-one completion recall before the automatic
 			// continuation makes TRANSCRIPTION_READY a transient state.
 			if runtime.archivists != nil {
+				recallStarted := runtime.now()
 				err := runtime.archivists.RecallArchiveRunProjection(
 					ctx, view.ArchiveRunID, view.ArchiveRunRevision, view.ArchiveRunState, view.HoldCount,
 				)
 				if errors.Is(err, archivistcontrol.ErrArchiveRunNotBound) {
 					err = nil
 				}
-				health.observe(ctx, monitorKey{"ARCHIVIST_RECALL", view.ArchiveRunID}, view.ArchiveRunRevision, err)
+				health.observe(ctx, monitorKey{"ARCHIVIST_RECALL", view.ArchiveRunID}, view.ArchiveRunRevision, recallStarted, err)
 				if err != nil {
 					continue
 				}
@@ -605,16 +617,24 @@ func (runtime *Runtime) monitorArchiveRuns(ctx context.Context) {
 			if view.ArchiveRunState != "TRANSCRIPTION_READY" {
 				continue
 			}
-			_, err := runtime.archiveTranscriptions.Start(ctx, archivetranscription.StartRequest{
-				ArchiveRunID: view.ArchiveRunID, ExpectedArchiveRunRevision: view.ArchiveRunRevision,
-				IdempotencyKey: "archiveRun:transcription:auto:" + view.ArchiveRunID + ":" + fmt.Sprint(view.ArchiveRunRevision),
-				Actor:          command.Actor{Type: vocabulary.ActorSystem, ID: archivetranscription.CoordinatorActorID},
-				StartedAt:      runtime.now(),
+			transcriptionStarted := runtime.now()
+			actor := command.Actor{Type: vocabulary.ActorSystem, ID: archivetranscription.CoordinatorActorID}
+			err := capability.Observe(ctx, runtime.evidence, capability.Input{Name: "archive.transcription.auto_start", Version: 1, Command: command.Envelope{TargetID: view.ArchiveRunID, Actor: actor, RequestedVia: "coordinator"}}, runtime.now, func() (capability.Reference, error) {
+				result, err := runtime.archiveTranscriptions.Start(ctx, archivetranscription.StartRequest{
+					ArchiveRunID: view.ArchiveRunID, ExpectedArchiveRunRevision: view.ArchiveRunRevision,
+					IdempotencyKey: "archiveRun:transcription:auto:" + view.ArchiveRunID + ":" + fmt.Sprint(view.ArchiveRunRevision),
+					Actor:          actor,
+					StartedAt:      runtime.now(),
+				})
+				if err != nil {
+					return capability.Reference{}, errors.Join(err, &command.ExecutionFailure{Code: monitorCause(err), Message: "automatic transcription start"})
+				}
+				return capability.Reference{ResultID: result.ArchiveRunID, ResultIDs: result.JobIDs}, nil
 			})
 			if errors.Is(err, archivetranscription.ErrStageOneIncomplete) {
 				err = nil
 			}
-			health.observe(ctx, monitorKey{"AUTO_TRANSCRIPTION_START", view.ArchiveRunID}, view.ArchiveRunRevision, err)
+			health.observe(ctx, monitorKey{"AUTO_TRANSCRIPTION_START", view.ArchiveRunID}, view.ArchiveRunRevision, transcriptionStarted, err)
 		}
 		for key := range health.last {
 			if key.runID != "" && !seen[key.runID] {
@@ -641,7 +661,7 @@ func (runtime *Runtime) monitorWorkerCompletions(ctx context.Context) {
 	}
 	health := newMonitorHealth(runtime.commands, runtime.now)
 	reconcile := func() {
-		health.observe(ctx, monitorKey{operation: "WORKER_COMPLETION_DELIVERY"}, 0, runtime.workerExecution.ReconcileCompletions(ctx))
+		health.observe(ctx, monitorKey{operation: "WORKER_COMPLETION_DELIVERY"}, 0, runtime.now(), runtime.workerExecution.ReconcileCompletions(ctx))
 	}
 	reconcile()
 	ticker := time.NewTicker(100 * time.Millisecond)
@@ -725,10 +745,10 @@ func (analyzer localArchiveIntakeAnalyzer) Inspect(ctx context.Context, inspecti
 	if err != nil {
 		return mediaanalysis.MediaInspection{}, err
 	}
-	return inspector.Inspect(ctx, ffprobe.Request{
+	return inspector.InspectForOrganization(ctx, ffprobe.Request{
 		InspectionID: inspectionID, OriginalAssetID: original.ID,
 		OriginalChecksum: original.Checksum, ResolvedInputPath: resolved,
-	})
+	}, "")
 }
 
 func sourceWorkerID(definitions []worker.Definition, storageID string) string {

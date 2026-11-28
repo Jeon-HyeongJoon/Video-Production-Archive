@@ -102,8 +102,7 @@ func (projection *JobStageOneProjection) StageOne(ctx context.Context, archiveRu
 		progress = append(progress, archiverun.FolderProgress{
 			FolderID: folder.Folder, Disposition: folder.Decision.Disposition, StageOne: stageState, Stored: stored,
 		})
-		if !stored || stageState != workflow.Completed ||
-			(folder.Decision.Disposition != vocabulary.OrganizationAsIs && folder.Decision.Disposition != vocabulary.OrganizationRenderRecordings) {
+		if !stored || stageState != workflow.Completed || !organization.TranscriptionEligible(folder.Decision, true) {
 			continue
 		}
 		folderRecordings, err := storedRecordingsFromJob(archiveRun, folder, state)
@@ -154,7 +153,7 @@ func storedRecordingsFromJob(archiveRun archiverun.State, folder organization.Co
 		return nil, ErrStageOneProjection
 	}
 	parameters := organized.ExecutionSpec.Parameters
-	if parameters.Disposition != vocabulary.OrganizationAsIs && parameters.Disposition != vocabulary.OrganizationRenderRecordings {
+	if parameters.OrganizationDecisionID != folder.Decision.ID || parameters.Disposition != folder.Decision.Disposition || !parameters.Disposition.ProducesMedia() {
 		return nil, ErrStageOneProjection
 	}
 	sources := make(map[string]execution.InputReference, len(parameters.SourceInputs))
@@ -164,64 +163,128 @@ func storedRecordingsFromJob(archiveRun archiverun.State, folder organization.Co
 		}
 		sources[source.OriginalAssetID] = source
 	}
-	renderedChecksums := make(map[string]string)
-	if parameters.Disposition == vocabulary.OrganizationRenderRecordings {
-		rendered := completedStep(state, "render")
-		if rendered == nil || len(rendered.OutputRecord.Outputs) != len(rendered.ExecutionSpec.Outputs) {
+	decisionInputs := make(map[string]organization.Input, len(folder.Decision.Inputs))
+	for _, input := range folder.Decision.Inputs {
+		decisionInputs[input.OriginalAssetID] = input
+	}
+	// Organize verified these exact bytes when publishing the video. Sequence
+	// renditions use the empty original ID and one timeline for all originals.
+	videos := make(map[string]execution.InputReference, len(organized.ExecutionSpec.Inputs))
+	for _, video := range organized.ExecutionSpec.Inputs {
+		if videos[video.OriginalAssetID].Checksum != "" || video.Checksum == "" {
 			return nil, ErrStageOneProjection
 		}
-		for index, output := range rendered.OutputRecord.Outputs {
-			target := rendered.ExecutionSpec.Outputs[index]
-			if output.Kind != execution.OutputRendition || target.Kind != execution.OutputRendition ||
-				output.ID != target.ID || target.OriginalAssetID == "" || renderedChecksums[target.OriginalAssetID] != "" {
+		videos[video.OriginalAssetID] = video
+	}
+	var sequence []execution.InputReference
+	timeline := parameters.SourceTimeline
+	if parameters.Disposition == vocabulary.OrganizationCompileSourceSequence {
+		if timeline == nil || timeline.Validate() != nil || timeline.DecisionID != folder.Decision.ID ||
+			len(timeline.Clips) != len(sources) || len(organized.OutputRecord.Outputs) != 1 {
+			return nil, ErrStageOneProjection
+		}
+		for _, clip := range timeline.Clips {
+			source, exists := sources[clip.OriginalAssetID]
+			if !exists {
 				return nil, ErrStageOneProjection
 			}
-			renderedChecksums[target.OriginalAssetID] = output.Checksum
+			sequence = append(sequence, source)
 		}
+	} else if timeline != nil {
+		return nil, ErrStageOneProjection
 	}
-	result := make([]StoredRecording, 0, len(organized.OutputRecord.Outputs))
-	for index, packageOutput := range organized.OutputRecord.Outputs {
-		packageTarget := organized.ExecutionSpec.Outputs[index]
-		if packageOutput.Kind != execution.OutputOrganizedMedia || packageTarget.Kind != execution.OutputOrganizedMedia ||
-			packageOutput.ID != packageTarget.ID || packageOutput.RelativePath != packageTarget.RelativePath ||
-			packageOutput.StorageID != archiveRun.ArchiveStorageID || packageTarget.OriginalAssetID == "" {
+	var result []StoredRecording
+	for i, pkg := range organized.OutputRecord.Outputs {
+		target := organized.ExecutionSpec.Outputs[i]
+		originalID := target.OriginalAssetID
+		video, found := videos[originalID]
+		if !found || pkg.Kind != execution.OutputOrganizedMedia || target.Kind != pkg.Kind || pkg.ID != target.ID ||
+			pkg.RelativePath != target.RelativePath || pkg.StorageID != archiveRun.ArchiveStorageID ||
+			(sequence != nil) != (originalID == "") {
 			return nil, ErrStageOneProjection
 		}
-		source, found := sources[packageTarget.OriginalAssetID]
-		if !found {
-			return nil, ErrStageOneProjection
+		inputs := sequence
+		if inputs == nil {
+			source, found := sources[originalID]
+			if !found {
+				return nil, ErrStageOneProjection
+			}
+			inputs = []execution.InputReference{source}
 		}
-		if !source.HasAudio {
+		var eligible bool
+		var videoArtifactID string
+		names := make([]string, 0, len(inputs))
+		for i, source := range inputs {
+			input, ok := decisionInputs[source.OriginalAssetID]
+			if !ok || (input.Inspection.OriginalChecksum != "" && input.Inspection.OriginalChecksum != source.Checksum) {
+				return nil, ErrStageOneProjection
+			}
+			if a := input.Inspection.SpeechAssessment; a != nil {
+				// The organized input identifies the rendition whose verified bytes
+				// were copied to this package. Historical jobs keep their previous ID.
+				videoArtifactID = video.ArtifactID
+				inputs[i].SpeechAssessment = a
+			}
+			eligible = eligible || (source.HasAudio && folder.Decision.TranscribesInput(input))
+			names = append(names, source.OriginalName)
+		}
+		if !eligible {
 			continue
 		}
-		videoChecksum := source.Checksum
-		if parameters.Disposition == vocabulary.OrganizationRenderRecordings {
-			videoChecksum = renderedChecksums[source.OriginalAssetID]
-			if videoChecksum == "" {
-				return nil, ErrStageOneProjection
+		profileReference := parameters.SelectedProfileReference
+		var stream *int
+		if sequence != nil {
+			// The sequence muxer publishes one video followed by the merged audio track.
+			index := 1
+			stream = &index
+		} else {
+			source := inputs[0]
+			if source.ProfileReference != "" && (profileReference == "" || parameters.Disposition == vocabulary.OrganizationAsIs) {
+				profileReference = source.ProfileReference
+			}
+			inspection := decisionInputs[originalID].Inspection
+			if assessment := inspection.SpeechAssessment; assessment != nil {
+				for ordinal, audio := range inspection.AudioStreams {
+					if audio.Index == assessment.StreamIndex {
+						index := audio.Index
+						if parameters.Disposition == vocabulary.OrganizationRenderRecordings {
+							// Individual renders map one video, then all original audio streams.
+							index = 1 + ordinal
+						}
+						stream = &index
+						break
+					}
+				}
+				if stream == nil {
+					return nil, ErrStageOneProjection
+				}
 			}
 		}
-		profileReference := parameters.SelectedProfileReference
-		if parameters.Disposition == vocabulary.OrganizationAsIs && source.ProfileReference != "" {
-			profileReference = source.ProfileReference
-		}
-		presentation, err := archive.PresentPackage(packageOutput.ID, folder.Folder, []string{source.OriginalName})
-		if err != nil {
-			return nil, ErrStageOneProjection
-		}
-		videoFileName := presentation.VideoFileName
-		legacyMetadataPath := path.Join("packages", packageOutput.ID, "revisions", "000001", "metadata.json")
-		if packageTarget.RelativePath == legacyMetadataPath {
-			videoFileName = "video.mp4"
+		var videoPath string
+		if parameters.OccasionID != "" {
+			var ok bool
+			videoPath, ok = archive.OccasionVideoPath(pkg.RelativePath)
+			if !ok {
+				return nil, ErrStageOneProjection
+			}
+		} else {
+			presentation, err := archive.PresentPackage(pkg.ID, folder.Folder, names)
+			if err != nil {
+				return nil, ErrStageOneProjection
+			}
+			name := presentation.VideoFileName
+			if pkg.RelativePath == path.Join("packages", pkg.ID, "revisions", "000001", "metadata.json") {
+				name = "video.mp4"
+			}
+			videoPath = path.Join(path.Dir(pkg.RelativePath), name)
 		}
 		result = append(result, StoredRecording{
-			FolderID: folder.Folder, WorkspaceDriveID: parameters.WorkspaceDriveID,
-			OriginalAssetID: source.OriginalAssetID, OrganizationDecisionID: parameters.OrganizationDecisionID,
-			Disposition: parameters.Disposition, ArchivePackageID: packageOutput.ID, ArchivePackageRevision: 1,
-			ArchivePackageMetadataPath: packageTarget.RelativePath,
-			VideoRelativePath:          path.Join(path.Dir(packageTarget.RelativePath), videoFileName),
-			VideoChecksum:              videoChecksum, SelectedProfileReference: profileReference,
-			SourceInputs: []execution.InputReference{source}, TranscriptionEligible: true,
+			FolderID: folder.Folder, WorkspaceDriveID: parameters.WorkspaceDriveID, OccasionID: parameters.OccasionID,
+			OriginalAssetID: originalID, OrganizationDecisionID: parameters.OrganizationDecisionID,
+			Disposition: parameters.Disposition, ArchivePackageID: pkg.ID, ArchivePackageRevision: 1,
+			ArchivePackageMetadataPath: pkg.RelativePath, VideoRelativePath: videoPath, VideoArtifactID: videoArtifactID,
+			VideoChecksum: video.Checksum, SelectedProfileReference: profileReference, AudioStreamIndex: stream,
+			SourceInputs: inputs, SourceTimeline: timeline, TranscriptionEligible: true,
 		})
 	}
 	return result, nil

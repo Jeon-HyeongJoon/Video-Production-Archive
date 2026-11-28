@@ -35,8 +35,9 @@ type Job struct {
 }
 
 type StepStatus struct {
-	Items                     *ItemProgress `json:"items,omitempty"`
-	ReusedOutputIDs           []string      `json:"reused_output_ids,omitempty"`
+	Intervals                 []StepInterval `json:"observed_intervals,omitempty"`
+	Items                     *ItemProgress  `json:"items,omitempty"`
+	ReusedOutputIDs           []string       `json:"reused_output_ids,omitempty"`
 	ID                        string
 	State                     workflow.StepState
 	Progress                  float64
@@ -54,6 +55,16 @@ type StepStatus struct {
 	ProgressEvidence          []corejob.StepProgressEvidence
 	FailureEvidence           []corejob.StepFailureEvidence
 	RecoveryEvidence          []corejob.StepRecoveryEvidence
+}
+
+type StepInterval struct {
+	corejob.StepObservation
+	UntilEvidenceID string `json:"until_evidence_id,omitempty"`
+	ElapsedMillis   *int64 `json:"elapsed_millis,omitempty"`
+}
+
+type StepObservationReader interface {
+	StepObservations(context.Context, string, uint64) ([]corejob.StepObservation, error)
 }
 
 type ArchivistAction struct {
@@ -257,7 +268,12 @@ type Reader interface {
 }
 
 type QueryService struct {
-	reader Reader
+	reader       Reader
+	observations StepObservationReader
+}
+
+func (service *QueryService) SetStepObservationReader(reader StepObservationReader) {
+	service.observations = reader
 }
 
 func NewQueryService(reader Reader) (*QueryService, error) {
@@ -280,5 +296,28 @@ func (service *QueryService) Inbox(ctx context.Context) ([]JobSummary, error) {
 }
 
 func (service *QueryService) Detail(ctx context.Context, jobID string) (JobView, error) {
-	return service.reader.Get(ctx, jobID)
+	view, err := service.reader.Get(ctx, jobID)
+	if err != nil || service.observations == nil {
+		return view, err
+	}
+	observations, err := service.observations.StepObservations(ctx, jobID, view.Summary.Revision)
+	if err != nil {
+		return JobView{}, err
+	}
+	byStep := make(map[string][]StepInterval)
+	for _, o := range observations {
+		intervals := byStep[o.StepID]
+		if n := len(intervals); n != 0 {
+			prev := &intervals[n-1]
+			if !prev.State.Terminal() && !o.ObservedAt.Before(prev.ObservedAt) {
+				d := o.ObservedAt.Sub(prev.ObservedAt).Milliseconds()
+				prev.ElapsedMillis, prev.UntilEvidenceID = &d, o.EvidenceID
+			}
+		}
+		byStep[o.StepID] = append(intervals, StepInterval{StepObservation: o})
+	}
+	for i := range view.Steps {
+		view.Steps[i].Intervals = byStep[view.Steps[i].ID]
+	}
+	return view, nil
 }

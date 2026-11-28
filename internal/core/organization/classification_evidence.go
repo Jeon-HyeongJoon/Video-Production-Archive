@@ -24,7 +24,7 @@ type FileEvidence struct {
 	NextCheck    string   `json:"next_check"`
 }
 
-func (d *OrganizationDecision) recordHold(context EventContext, inputs []Input) {
+func (d *OrganizationDecision) recordHold(context EventContext, inputs []Input, rules *ClassificationRules) {
 	if d.Disposition != vocabulary.OrganizationHold || len(d.HoldReasons) == 0 {
 		return
 	}
@@ -34,6 +34,11 @@ func (d *OrganizationDecision) recordHold(context EventContext, inputs []Input) 
 		inputs = d.Inputs
 	}
 	noiseKind := NoiseCandidateKind(d.Folder, d.SourceRole)
+	folder := folderKey(d.Folder)
+	var folderSource, folderRecording string
+	if rules != nil {
+		folderSource, folderRecording = rules.vj.match(folder), rules.recordingClue(folder)
+	}
 	for _, v := range inputs {
 		if !safeRelative(v.RelativePath) {
 			continue
@@ -46,6 +51,13 @@ func (d *OrganizationDecision) recordHold(context EventContext, inputs []Input) 
 			f.Basis = append(f.Basis, d.SourceRole.Basis)
 		}
 		name := strings.ToLower(path.Base(v.RelativePath))
+		var source, recording, holdClue string
+		if rules != nil {
+			source, recording, holdClue = rules.vj.match(name), rules.recordingClue(name), rules.holdClue(folder, name)
+			if holdClue != "" {
+				f.Basis = append(f.Basis, holdClue)
+			}
+		}
 		switch {
 		case d.HoldReasons[0] == vocabulary.OrganizationHoldMissingInspection:
 			f.NextCheck = "CHECK_INSPECTION"
@@ -74,9 +86,21 @@ func (d *OrganizationDecision) recordHold(context EventContext, inputs []Input) 
 		case noiseKind == "CAMERA_PROXY":
 			f.ReasonCode = "UNPAIRED_PROXY"
 			f.NextCheck = "FIND_CARD_ORIGINAL"
-		case d.PolicyVersion == DrivePolicyVersion && sourceLabel.MatchString(name) && recordingName.MatchString(name):
+		case source != "" && recording != "":
 			f.ReasonCode, f.NextCheck = "FILENAME_ROLE_CONFLICT", "CHECK_SOURCE_OR_RECORDING"
-			f.Basis = append(f.Basis, "한 파일명에 VJ·소스컷과 녹화 채널 표기가 함께 있음")
+			f.Basis = append(f.Basis, "VJ: "+source, "녹화: "+recording)
+		case (source != "" && (folderRecording != "" || len(context.ChannelFolders) > 0)) || (recording != "" && folderSource != ""):
+			f.ReasonCode, f.NextCheck = "FOLDER_FILE_ROLE_CONFLICT", "CHECK_SOURCE_OR_RECORDING"
+			f.Basis = append(f.Basis, context.ChannelFolders...)
+			f.Basis = append(f.Basis, explicitRoleBasis("VJ", folderSource, source))
+			if folderRecording != "" || recording != "" {
+				f.Basis = append(f.Basis, explicitRoleBasis("녹화", folderRecording, recording))
+			}
+		case folderSource != "" && folderRecording != "":
+			f.ReasonCode, f.NextCheck = "FOLDER_ROLE_CONFLICT", "CHECK_SOURCE_OR_RECORDING"
+			f.Basis = append(f.Basis, "VJ: "+folderSource, "녹화: "+folderRecording)
+		case holdClue != "" && shippedRules.holdClue(folder, name) == "":
+			f.ReasonCode, f.NextCheck = "POLICY_HOLD_CLUE", "CHECK_ORIGINAL_SOURCE"
 		case context.InputRevision != 0 && context.EventFolder == "":
 			f.ReasonCode = "EVENT_UNKNOWN"
 			f.NextCheck = "CHECK_EVENT_OWNERSHIP"
@@ -93,15 +117,30 @@ func (d *OrganizationDecision) recordHold(context EventContext, inputs []Input) 
 	d.ClassificationEvidence = record
 }
 
-func corroboratedPosition(folder string, ctx EventContext, inputs []Input) bool {
+func corroboratedPosition(folder string, ctx EventContext, inputs []Input, rules *ClassificationRules) bool {
 	pos, parent := positionBranch(folder, ctx.EventFolder)
-	if pos == "" || len(inputs) != 1 || SourceMetadataHint(folder, inputs[0].Inspection) != LongRecordingHint {
+	if pos == "" || len(inputs) != 1 {
+		return false
+	}
+	var hint string
+	if rules == nil {
+		hint = SourceMetadataHint(folder, inputs[0].Inspection)
+	} else {
+		hint = rules.SourceMetadataHint(folder, inputs[0].Inspection)
+	}
+	if hint != LongRecordingHint {
 		return false
 	}
 	for _, p := range ctx.ChannelFolders {
 		name, otherParent := programBranch(p, ctx.EventFolder)
-		if name != "" && otherParent == parent && p != folder && !editorialPath(p) {
-			return true
+		if name != "" && otherParent == parent && p != folder && !editorialPathForRules(p, rules) {
+			if rules == nil {
+				return true
+			}
+			role := rules.AssessSourceRole(p, nil)
+			if role.Role == RoleRecording && role.Strength == roleExplicit {
+				return true
+			}
 		}
 	}
 	return false

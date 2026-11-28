@@ -108,30 +108,32 @@ type WorkerSnapshot struct {
 }
 
 type LinkedRecoveryJob struct {
-	JobID             string             `json:"job_id"`
-	Revision          uint64             `json:"revision"`
-	StepID            string             `json:"step_id"`
-	State             workflow.StepState `json:"state"`
-	FailureEvidenceID string             `json:"failure_evidence_id"`
+	Intervals         []archiveworkspace.StepInterval `json:"observed_intervals,omitempty"`
+	JobID             string                          `json:"job_id"`
+	Revision          uint64                          `json:"revision"`
+	StepID            string                          `json:"step_id"`
+	State             workflow.StepState              `json:"state"`
+	FailureEvidenceID string                          `json:"failure_evidence_id"`
 }
 
 type JobDiagnostic struct {
-	RecoveryJob      *LinkedRecoveryJob             `json:"recovery_job,omitempty"`
-	EvidenceGaps     []EvidenceGap                  `json:"evidence_gaps,omitempty"`
-	JobID            string                         `json:"job_id"`
-	JobRevision      uint64                         `json:"job_revision"`
-	StepID           string                         `json:"step_id"`
-	StepState        workflow.StepState             `json:"step_state"`
-	Progress         float64                        `json:"progress"`
-	WaitReason       vocabulary.WaitReason          `json:"wait_reason,omitempty"`
-	ErrorClass       string                         `json:"error_class,omitempty"`
-	LogReference     string                         `json:"log_reference,omitempty"`
-	LastProgressAt   time.Time                      `json:"last_progress_at,omitzero"`
-	Worker           *WorkerSnapshot                `json:"worker,omitempty"`
-	Execution        *ExecutionObservation          `json:"execution,omitempty"`
-	ProgressEvidence []corejob.StepProgressEvidence `json:"progress_evidence,omitempty"`
-	FailureEvidence  []corejob.StepFailureEvidence  `json:"failure_evidence,omitempty"`
-	RecoveryEvidence []corejob.StepRecoveryEvidence `json:"recovery_evidence,omitempty"`
+	Intervals        []archiveworkspace.StepInterval `json:"observed_intervals,omitempty"`
+	RecoveryJob      *LinkedRecoveryJob              `json:"recovery_job,omitempty"`
+	EvidenceGaps     []EvidenceGap                   `json:"evidence_gaps,omitempty"`
+	JobID            string                          `json:"job_id"`
+	JobRevision      uint64                          `json:"job_revision"`
+	StepID           string                          `json:"step_id"`
+	StepState        workflow.StepState              `json:"step_state"`
+	Progress         float64                         `json:"progress"`
+	WaitReason       vocabulary.WaitReason           `json:"wait_reason,omitempty"`
+	ErrorClass       string                          `json:"error_class,omitempty"`
+	LogReference     string                          `json:"log_reference,omitempty"`
+	LastProgressAt   time.Time                       `json:"last_progress_at,omitzero"`
+	Worker           *WorkerSnapshot                 `json:"worker,omitempty"`
+	Execution        *ExecutionObservation           `json:"execution,omitempty"`
+	ProgressEvidence []corejob.StepProgressEvidence  `json:"progress_evidence,omitempty"`
+	FailureEvidence  []corejob.StepFailureEvidence   `json:"failure_evidence,omitempty"`
+	RecoveryEvidence []corejob.StepRecoveryEvidence  `json:"recovery_evidence,omitempty"`
 }
 
 type Snapshot struct {
@@ -322,7 +324,9 @@ func (service *Service) diagnoseJob(ctx context.Context, view archiveworkspace.J
 	}
 	for _, step := range view.Steps {
 		item.ProgressEvidence = append(item.ProgressEvidence, step.ProgressEvidence...)
+		item.Intervals = append(item.Intervals, step.Intervals...)
 		item.EvidenceGaps = append(item.EvidenceGaps, evidenceGaps(step)...)
+		item.EvidenceGaps = append(item.EvidenceGaps, attemptGaps(summary.JobID, summary.Revision, step)...)
 		for _, evidence := range step.FailureEvidence {
 			item.FailureEvidence = append(item.FailureEvidence, sanitizeFailureEvidence(evidence))
 		}
@@ -342,8 +346,7 @@ func (service *Service) diagnoseJob(ctx context.Context, view archiveworkspace.J
 		}
 		return item.FailureEvidence[i].ObservedAt.Before(item.FailureEvidence[j].ObservedAt)
 	})
-	stateFact := diagnosticFact("STEP_STATE_OBSERVED", "Step "+summary.CurrentStepID+" is "+string(summary.StepState), summary.LastEventAt,
-		summary.JobID, strconv.FormatUint(summary.Revision, 10), summary.CurrentStepID, string(summary.StepState))
+	stateFact := stepStateFact(summary.JobID, summary.Revision, summary.CurrentStepID, summary.StepState, summary.LastEventAt)
 	facts := []Fact{stateFact}
 	for _, step := range view.Steps {
 		for _, id := range step.ReusedOutputIDs {
@@ -421,10 +424,14 @@ func (service *Service) diagnoseJob(ctx context.Context, view archiveworkspace.J
 	active := summary.StepState == workflow.Reserved || summary.StepState == workflow.Running || summary.StepState == workflow.Verifying
 	if summary.StepState == workflow.Failed || (item.ErrorClass != "" && summary.StepState != workflow.Cancelled && summary.StepState != workflow.Completed) {
 		report = true
-		facts = append(facts, diagnosticFact("REPORTED_FAILURE", "The Step reported "+item.ErrorClass, summary.LastEventAt,
-			summary.JobID, summary.CurrentStepID, item.ErrorClass, summary.LastEventAt.Format(time.RFC3339Nano)))
+		if item.ErrorClass != "" {
+			facts = append(facts, diagnosticFact("REPORTED_FAILURE", "The Step reported "+item.ErrorClass, summary.LastEventAt,
+				summary.JobID, summary.CurrentStepID, item.ErrorClass, summary.LastEventAt.Format(time.RFC3339Nano)))
+		}
 		latest, actionCode := terminalRecovery(item, summary.TemplateName)
-		if latest.QCFailure != nil {
+		if latest.EvidenceID == "" {
+			actions = append(actions, SuggestedAction{Code: "FAILURE_DETAIL_UNAVAILABLE", Summary: "The ledger records the failed state. No failure observation identifies its cause."})
+		} else if latest.QCFailure != nil {
 			actions = append(actions, SuggestedAction{Code: "INSPECT_FAILURE_DETAIL", Summary: "Read the failed QC checks and compare the expected and measured values for the affected file"})
 		} else if latest.ProcessLog != nil && latest.ProcessLog.State == execution.ProcessLogAvailable {
 			actions = append(actions, SuggestedAction{Code: "INSPECT_FAILURE_DETAIL", Summary: "Read the available persisted failure evidence detail before retrying"})
@@ -455,6 +462,18 @@ func (service *Service) diagnoseJob(ctx context.Context, view archiveworkspace.J
 		if actionCode != "" && !found {
 			if recovery, exists := recoveryJobs[latest.EvidenceID]; exists {
 				item.RecoveryJob = &LinkedRecoveryJob{JobID: recovery.JobID, Revision: recovery.Revision, StepID: recovery.CurrentStepID, State: recovery.StepState, FailureEvidenceID: latest.EvidenceID}
+				recovered, err := service.jobs.Detail(ctx, recovery.JobID)
+				if err != nil {
+					return JobDiagnostic{}, nil, nil, nil, nil, false, err
+				}
+				if recovered.Summary.JobID == recovery.JobID {
+					item.RecoveryJob.Revision = recovered.Summary.Revision
+					item.RecoveryJob.StepID = recovered.Summary.CurrentStepID
+					item.RecoveryJob.State = recovered.Summary.StepState
+					for _, step := range recovered.Steps {
+						item.RecoveryJob.Intervals = append(item.RecoveryJob.Intervals, step.Intervals...)
+					}
+				}
 				facts = append(facts, diagnosticFact("TERMINAL_RECOVERY_JOB_CREATED", "A replacement recovery Job preserves and follows the terminal failure", recovery.LastEventAt,
 					summary.JobID, latest.EvidenceID, recovery.JobID, strconv.FormatUint(recovery.Revision, 10)))
 			} else {
@@ -572,7 +591,7 @@ func sanitizeFailureEvidenceWithTail(source corejob.StepFailureEvidence) corejob
 	result.EvidenceID = safeEvidenceID(source.EvidenceID, source.StepID+"\x00"+strconv.FormatUint(source.FencingToken, 10))
 	result.QCFailure = source.QCFailure.Safe()
 	result.ErrorClass = safeDiagnosticCode(source.ErrorClass, "WORKER_REPORTED_FAILURE")
-	result.CauseCode = safeDiagnosticCode(source.CauseCode, result.ErrorClass)
+	result.CauseCode = safeDiagnosticCode(source.CauseCode, "CAUSE_UNOBSERVED")
 	result.LogReference = safeLogReference(source.LogReference)
 	result.Summary = safeDiagnosticSummary(source.Summary)
 	if source.ProcessLog != nil && source.ProcessLog.Validate() == nil {

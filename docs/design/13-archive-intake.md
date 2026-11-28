@@ -29,7 +29,7 @@ Windows에서 외부 data bus Volume이 연결되면 Worker는 파일을 읽지 
 
 Worker는 현재 연결된 외장 Volume의 두 역할 ID를 로컬 `StorageRoot` capability로만 해석하고 root 경로를 Control에 보내지 않는다. capability를 여는 것만으로 파일을 읽거나 쓰지 않으며, 담당자가 선택한 뒤 생성된 fenced 실행 명세만 archive ID에 게시할 수 있다. 분리 시 실행 중 handle을 닫지 않고 유휴 조정에서 동적 capability를 제거한다. `DEV-013`
 
-Control은 시작 요청의 Volume ID로 저장된 원본 후보를 읽어 검사 위치를 결정한다. 부팅 설정에 등록된 `SOURCE_MEDIA`의 root와 선택적 `archive_organization.ffprobe` 설정이 모두 있으면 같은 기기의 Control이 해당 root를 읽기 전용으로 검사한다. Worker가 관측한 후보에는 root가 없으며 로컬 FFprobe 설정과 함께 사용할 수 있다. 이 후보 또는 로컬 FFprobe가 없는 구성에서는 현재 Worker의 READY 탐색 revision과 선택 폴더를 확인하고 같은 원본 Storage의 검사 Job을 만든다. 한 경로에서 revision이나 접근 검증이 실패하면 그 요청을 종료한다. 검사가 정산된 뒤 재전송하면 같은 실행·접수 세션·Storage·범위의 영수증을 돌려준다. `APP-006`
+Control은 Volume ID로 후보를 확인한다. 지정 Worker가 해당 원본 inventory를 보고하면 정적 등록 원본도 같은 검사 Job을 생성하고 시작 요청에는 접수 결과를 반환한다. Worker는 고정한 폴더와 revision, 원본·목적지 접근 권한을 확인한다. 새 검사 명세에는 원본별 발화 판정을 요구하며 모델을 사용할 수 없을 때도 검토 사유를 반환한다. inventory를 보고하지 않는 정적 원본은 구성된 읽기 전용 로컬 검사 경로를 사용한다. 한 경로에서 범위나 revision을 거부하면 요청을 종료한다. `APP-006`
 
 Worker 관측 원본의 폴더 탐색과 FFprobe 검사는 원본에 접근하는 Worker에서 실행한다. 선택 직후 folder inventory는 background에서 실행해 대용량 탐색 중에도 heartbeat와 자원 수용 판정을 멈추지 않는다. 지원 regular file만 즉시 상위 정규화 상대 폴더로 묶고, 보호·숨김 항목, symlink, junction·reparse 후보, irregular entry와 root 밖 대상은 따라가지 않는다. 실행 전 bounded heartbeat는 `FolderDiscoveryState`와 revision 집계만 보내고, 크기가 늘어나는 폴더·영상 inventory는 같은 snapshot ID의 별도 요청으로 보낸다. `SCANNING` 부분 집계는 작업 생성 화면에 점진적으로 표시하지만 선택 범위로 고정하지 않는다. `READY` 결과는 0이 아닌 전체 탐색 revision과 영상별 root-relative 경로·파일명·크기·filesystem 수정 시각을 포함하며 드라이브 상세의 폴더 구조에서 펼쳐 본다. `FAILED`는 빈 결과와 구분한다. 아카이브 실행 검사는 각 영상의 정규화한 기술정보를 추가한다. Control에는 Worker의 절대경로와 executable 경로를 보내지 않는다. `DEV-010~011`, `WRK-006`, `DSH-022`, `DSH-033`, `ORG-001`, `CFG-011`, `ORG-010`
 
@@ -74,6 +74,7 @@ Archivist의 정리 검토 단위는 현재 HOLD인 MediaFolder 하나다. 목�
 - 한 폴더의 그대로 사용할 영상이 여러 개이면 QC는 폴더 공통 Profile을 추정하지 않고 검사 때 각 원본에 고정한 6Mbps 또는 20Mbps Profile로 각각 검증하며, 보관 패키지 metadata에도 같은 파일별 Profile을 기록한다. `QCT-004`, `ARC-020`
 - 개별 렌더는 원본별 6Mbps 또는 20Mbps로 실행한다. QC, 패키지, 카탈로그는 같은 원본 ID의 목표 Profile을 사용한다. [원본별 선택과 근거](17-source-classification-policy.md#11-새-실행의-원본별-렌더-규격)
 - 소스 시퀀스는 정렬된 Clip과 CutMarker를 고정하고 20Mbps 통합 렌더 뒤 QC·보관으로 간다. 같은 작업을 재시도하면 두 출력 경로의 잠금을 잡고 새 영상과 마커를 검증한 뒤 양쪽의 기존 파일과 각각 크기·SHA-256을 대조한다. 일치하는 파일은 수정 시각까지 보존하고 비어 있는 경로에만 게시한다. 충돌하면 기존 파일을 보존하고 이번 시도의 임시 파일을 정리한다. `RND-006`
+- 합본 MP4는 Clip마다 챕터 하나를 담는다. 제목은 OriginalAsset ID이고 첫 챕터는 0ms에서 시작한다. 이후 N−1개 시작 시각은 SourceTimeline의 누적 밀리초다. 각 Clip의 영상 표시 시각을 그 위치로 옮기고 원래 프레임 간격을 보존한다. 오디오는 같은 구간에서 잘라 중간 Clip에 필요한 만큼 무음을 채운다. AAC 프레임 패딩이 다음 컷을 미루는 경우도 실제 화면 전환 시각으로 검증한다. QC는 게시 전 합본에서 챕터 수·원본 ID·시작 시각을 다시 읽어 대조한다. 목적지 카탈로그의 영상 경로에서 같은 순서와 경계를 읽을 수 있다. 원본은 한 프로세스에서 최대 8개씩 연다. Windows 실행 인수의 UTF-16 길이에 맞춰 묶음을 더 줄이고 단일 긴 경로는 UTF-8 입력 목록에 쓴다. 큰 합본은 묶음별로 영상을 한 번 인코딩하고 오디오는 PCM으로 보존한다. 마지막 프로세스가 각 묶음의 고정 길이를 읽어 영상을 복사하고 AAC와 전체 챕터 트랙을 MP4에 쓴다. 성공·오류·취소 시 중간 묶음 디렉터리를 제거한다. `RND-008`
 - 원본에 오디오가 없는 렌더 결과는 오디오 스트림을 만들지 않으며, QC는 AAC 대신 오디오 부재를 검증한다.
 - 자동 소스 시퀀스는 동일한 frame rate까지 요구한다. 보류에서 사람이 `소스 시퀀스` 작업을 명시적으로 고를 때는 모든 입력을 다시 인코딩하므로 화면 크기와 audio 형태가 같으면 frame rate 차이를 허용한다. 화면과 MCP에는 서버가 현재 기술 근거로 검증한 작업만 제시한다.
 - HOLD는 `WaitReason.INPUT`만 기록하고 외부 Step을 만들지 않는다.
@@ -88,7 +89,9 @@ Worker는 외부 subprocess에 executable과 argument 배열만 넘기고 Storag
 
 STT 시작은 내부적으로 별도 Command다. Control 조정기는 해당 ArchiveRun ID에 속한 최신 판정과 결정적 Folder Job만 투영해 1단계에 실행 중이거나 재시도 예정인 작업이 없을 때 결정적 멱등성 key로 이 Command를 자동 제출한다. 사용자는 영상 정리·보관을 시작한 뒤 두 번째 시작 조작을 하지 않는다. HOLD는 명시적 분류 입력을 기다리므로 남은 실행 가능 작업 수와 2단계 대상에서 제외한다. 다른 ArchiveRun와 시스템 전체 queue는 이 게이트에 포함하지 않고 자원 경합은 Scheduler가 처리한다. 기존 HTTP·MCP 시작 Capability는 재전송·복구 호환 경계로 유지한다. `PIP-008`, `APP-008`, `DSH-006`
 
-대상은 1단계에서 보관됨이 되고 원본 기술정보에 오디오가 있는 `ORGANIZE_AS_IS`·`RENDER_RECORDINGS` 녹화영상뿐이다. 무음 영상, 소스 시퀀스, HOLD, 실패 입력은 제외한다. `ORG-007`
+1단계 검사에서 새 원본의 체크섬과 함께 발화 판정(`TRANSCRIBE`, `SKIP`, `REVIEW`)을 기록한다. 2단계는 QC를 통과해 게시된 패키지의 원본 ID를 이 검사와 연결한다. 발화가 확인된 개별 녹화·촬영 컷 또는 해당 컷을 포함한 VJ 합본에 패키지당 한 개의 전사 Job을 만든다. 노래·군중음·무음으로 선별된 원본은 자막 없이 보관한다. 분류기 미설치, 분석 실패 또는 불확실한 판정은 검토 사유를 남기고 자동 전사를 보류한다. `ORG-007`, `SPH-001~003`
+
+발화 검사가 없었던 과거 결정은 기존 규칙을 재현한다. 원본 역할이 없는 옛 기록은 명시적 녹화 역할과 오디오 스트림을 함께 확인한다. 새 실행은 같은 원본을 다시 선택해도 새 실행 ID에 묶인 검사를 남긴다. 같은 실행을 재전송하면 저장된 판정을 재사용한다.
 
 대상 기록물마다 1단계 Folder Job과 분리된 STT Job을 만들며 폴더별 2단계 Step은 다음 순서다. `PIP-009`
 
@@ -99,6 +102,37 @@ STT 시작은 내부적으로 별도 Command다. Control 조정기는 해당 Arc
 AudioArtifact는 16kHz mono PCM 규격과 provenance를 보존한다. 긴 음성은 무음 경계 우선의 제한 길이 청크로 전사하지만 청크는 별도 기록물이 아니며 결과 segment는 원본 영상의 전역 시간축으로 합친다. Transcript는 정규화한 시간 구간 JSON, Subtitle은 SRT이며 `transcript.txt`는 각 구간의 `HH:MM:SS.mmm` 시작·종료 시각과 text를 시간순으로 기록한 사람이 읽는 UTF-8 sidecar다. 세 파일을 같은 ArchivePackage에 추가할 때 기존 리비전을 고치지 않고 새 manifest digest의 리비전을 게시한다. `TRN-002`, `TRN-006`, `ORG-008`, `ARC-011`
 
 Transcript 게시가 성공하면 Worker는 versioned 결정 규칙으로 구간 길이와 문자 밀도를 평가하고 판정을 transcript Step의 출력 기록에 함께 보낸다. `REVIEW_RECOMMENDED`는 2단계 완료를 막지 않으며 폴더별 확인 필요 항목으로 남는다. 담당자는 원본·전사 텍스트·자막을 대조할 대상을 이 신호로 찾고, 화면은 저장된 사유와 측정값만 표시한다. `TRN-007`, `DSH-018`
+
+엔진의 두 시각이 같고 원본 PCM 범위 안에 문구가 있으면 Transcript의 `unresolved_timing`에 원래 밀리초와 문구를 보존한다. 같은 위치에 여러 문구가 있으면 각각 남긴다. 겹치는 청크의 경계점은 다음 청크가 소유하며 파일 맨 끝은 마지막 청크에 속한다. 검증된 청크를 다시 사용할 때에도 같은 규칙을 적용한다. SRT에는 양의 길이 구간만 순서대로 게시한다. TXT 끝에는 미확정 문구와 단일 시각을 기록한다. 모든 문구가 미확정이면 전사 JSON과 영수증을 먼저 보존하고 자막 단계는 `SUBTITLE_TIMING_REVIEW_REQUIRED`로 종료한다. 담당자가 시각을 검토하기 전에는 새 자막 리비전을 게시할 수 없다. `TRN-002`, `TRN-006`, `TRN-011`
+
+시각이 확정된 문구에만 UTF-8 손상이 있고 함께 게시할 정상 구간이 있으면, SRT에는 정상 구간을 게시하고 검토용 TXT에는 판독이 필요한 시작·종료 시각을 적는다. ArchivePackage의 Transcript는 원래 문구 바이트를 보존한다. 아키비스트와 작업 화면은 `UNDECODABLE_TEXT`의 개수와 위치로 검토할 범위를 안내한다. `TRN-013`
+
+전사 품질 v2는 미확정 문구 수와 최대 8개 원본 위치를 기록한다. 공백과 구두점 등을 제외하고 문자·숫자가 같은 자막이 세 구간 이상 연속되면 반복 묶음 수와 최대 8개 시작 위치를 기록한다. 실제 반복 발화도 있으므로 인식 문구는 보존한다. 아키비스트의 행사 출력 조회는 결과 경로·체크섬 및 검토 위치를 함께 반환한다. 시각은 영상 시작 기준 밀리초다. `TRN-007`, `TRN-011`
+
+### 한국어 전사 품질과 장시간 재시작 인수
+
+전처리 인수(`TRN-005`)에는 동일 배포의 FFmpeg·whisper.cpp와 모델을 사용한다. 조용한 현장·배경음이 있는 현장·원거리 음성에서 각각 사람이 듣고 교정한 전체 전사문을 원본과 짝짓는다. 원본별로 필터 없이 추출한 PCM과 운영 음성 추출 단계의 PCM을 같은 `event-ko@v1`으로 전사한다. NFC 정규화·소문자 변환 뒤 문자와 숫자만 남긴다. CER은 삽입·삭제·치환의 최소 횟수를 정답 글자 수로 나눈 값이다. 전체 CER은 입력별 편집 거리 합을 정답 글자 수 합으로 나눠 산출한다. 전처리 전체 CER이 더 크면 인수 명령이 실패한다.
+
+장시간 인수(`TRN-003`)는 격리 Windows Worker의 운영 도구로 연속 60분 이상인 한국어 행사 녹화 하나를 사용한다. 전체 정답과 초·중·후반 각 1개 이상의 시간 구간 정답, 수락 가능한 CER을 측정 전에 고정한다. 구간은 발화 앞뒤 여백을 포함하며 예측 구간의 중점이 그 안에 있는 자막을 대조한다. 한 번에 한 전사만 실행해 완주본을 만든다. 별도 게시 대상으로 다시 실행해 첫 청크 완료를 관측하면 프로세스를 종료한다. 새 토큰으로 다시 실행할 때 첫 청크는 엔진 실행 없이 완료되고 이후 청크만 처리되어야 한다. 0부터 PCM 끝까지 청크 범위가 연속이고 모든 자막 시각이 유효하며 재개본과 완주본의 게시 SHA-256이 같아야 한다.
+
+다음 명령은 해당 빌드의 `archive-media`를 직접 실행한다. 입력 목록은 UTF-8 JSON, 출력은 새 작업 디렉터리다. Python 3.11 이상과 `psutil`이 필요하다. 운영 도구·모델 경로는 절대경로로, 녹화와 UTF-8 정답 파일은 목록 기준 경로로 지정할 수 있다.
+
+```text
+python internal/adapter/whispercpp/testdata/acceptance.py quality quality.json scratch/quality-run
+python internal/adapter/whispercpp/testdata/acceptance.py long long.json scratch/long-run
+```
+
+| 입력 목록 필드 | 값 |
+| --- | --- |
+| `cli`, `ffmpeg`, `ffprobe`, `whispercpp` | 실험에 사용할 네 실행 파일의 전체 경로 |
+| `ffmpeg_version`, `ffprobe_version`, `whispercpp_version` | 해당 배포의 도구 버전 |
+| `model`, `model_id`, `model_sha256`, `threads`, `worker` | 고정 모델 전체 경로·식별자·해시, STT 스레드 수, 측정 Worker ID |
+| `samples` | 항목마다 `media`, `media_sha256`, `truth`, `truth_sha256`, `reviewer`, `condition`을 지정한 배열. 품질 비교에는 `quiet`, `background`, `distant` 모두 포함 |
+| `max_cer`, `samples[].anchors` | 장시간 인수용 전체·구간 공통 최대 CER과 구간 배열. 각 구간에 전역 `start_ms`, `end_ms`, 해당 시간에 발화한 정답 `text`를 지정 |
+
+`report.json`은 입력·정답·도구·모델 해시, Profile, Worker, 시도별 시간·청크 범위와 재실행 여부, 결과 해시, CER 측정값을 기록한다. Windows에서는 실행 중 관측한 자식 프로세스의 최고 working set을 바이트로 기록한다. 생성한 PCM·정규 Transcript는 전용 작업 디렉터리에서 대조할 수 있다. `smoke`와 `smoke-long`은 동일 측정기를 합성 또는 대역 입력으로 점검하는 모드다. `TRN-005`는 세 음향 조건의 사람 정답 대조를 기다린다. `TRN-003`은 대표 장시간 녹화의 Windows 중단·재시작과 정답 대조를 기다린다. 두 요구사항의 상태는 각각 `planned`다.
+
+2026-11-25 Windows 운영 모델 `ggml-large-v3-turbo-q5_0`과 4개 스레드로 6.278초 합성 음성을 측정했다. 정규화한 정답 30자에서 원본·전처리 PCM 모두 편집 거리 0이었고 전사는 각각 14.50초·15.14초였다. 같은 모델로 실제 행사 녹화의 120~180초 구간을 추출한 PCM 한 청크를 전사하는 데 30.86초가 걸렸다. 자막은 8구간, 마지막 종료 시각은 표본 시작 후 32.00초였다. 해당 구간의 사람 정답은 확보되지 않아 인식 오류율과 뒷부분의 발화 여부는 미확인이다. [인수 시험](../../internal/adapter/whispercpp/testdata/acceptance.py)
 
 ## 6. ArchivePackage와 ArchiveCatalog
 
@@ -247,3 +281,7 @@ Q1~Q12는 사용자의 “테스트 버전까지 권장안으로 진행” 결�
 원본 검사와 실행 명세는 FFmpeg가 매핑하는 첫 영상 트랙의 길이를 전달한다. QC는 전체 컨테이너의 `DURATION`과 독립적으로 `VIDEO_DURATION`을 1,500ms 허용차로 검사한다. 6초 AAC와 2.5초 영상이 함께 있는 결과는 원본 영상이 6초였으면 실패하고 원본 영상도 2.5초였으면 통과한다. 원본의 영상 길이는 아는데 출력에서 읽지 못하면 실측값을 `unavailable`로 기록한다.
 
 오디오를 함께 연결한 시퀀스의 영상 끝은 마지막 컷 시작 위치에 마지막 컷의 영상 길이를 더한 값이다. 영상만 연결하면 컷별 영상 길이를 합산한다. 기존 명세의 선택 필드는 생략할 수 있다. 개별 파일의 이전 명세는 동일 체크섬의 원본을 다시 검사해 영상 길이를 보충하고 저장된 컨테이너 기대값도 유지한다. 원본 검사나 기존 타임라인에서 영상 길이를 확정할 수 없는 경우 기존 컨테이너 길이 검사를 적용한다.
+
+### 탐색 이후 원본 검사에서 판별하는 STT 대상
+
+Worker가 탐색으로 보고한 폴더명·파일명·크기·수정 시각으로 먼저 실행 범위를 보여 준다. 저장된 탐색 리비전의 선택 범위만 원본 검사를 실행한다. 원본 확인 시 현재 파일 순번을 보고하고 기술정보로 오디오 스트림을 확인한 뒤 실제 음성 분석에 진입할 때 판별 중임을 보고한다. 파일 검사가 끝나면 해당 시도의 대상·제외·검토 건수가 증가한다. 원본의 검증된 검사 기록이 최종 판정이며, 전사는 QC·게시 후 별도 하위 작업으로 진행한다. `SPH-004~005`, `DSH-058~061`

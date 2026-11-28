@@ -12,10 +12,13 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
+	"videoarchive/internal/application/capability"
 
 	appdriveintake "videoarchive/internal/application/archiveintake"
 	"videoarchive/internal/application/archiveintakeworkspace"
 	"videoarchive/internal/application/archiveorganization"
+	"videoarchive/internal/application/archivepreservation"
 	"videoarchive/internal/application/archivetranscription"
 	"videoarchive/internal/application/archivework"
 	"videoarchive/internal/application/archiveworkspace"
@@ -89,6 +92,9 @@ type ArchivistHostActivation interface {
 }
 
 type Configuration struct {
+	Evidence                capability.EvidenceSink
+	Now                     func() time.Time
+	Preservation            *archivepreservation.Service
 	Access                  security.AccessConfig
 	TrustedProxies          []netip.Prefix
 	Catalog                 CatalogReader
@@ -110,6 +116,9 @@ type Configuration struct {
 }
 
 type Handler struct {
+	evidence                capability.EvidenceSink
+	now                     func() time.Time
+	preservation            *archivepreservation.Service
 	access                  security.AccessConfig
 	trustedProxies          []netip.Prefix
 	catalog                 CatalogReader
@@ -142,8 +151,13 @@ func New(configuration Configuration) (*Handler, error) {
 		(configuration.ArchivistAPI == nil) != (configuration.Archivists == nil) {
 		return nil, ErrInvalidConfiguration
 	}
+	if configuration.Now == nil {
+		configuration.Now = time.Now
+	}
 	handler := &Handler{
-		access: configuration.Access, trustedProxies: append([]netip.Prefix(nil), configuration.TrustedProxies...),
+		evidence: configuration.Evidence, now: configuration.Now,
+		preservation: configuration.Preservation,
+		access:       configuration.Access, trustedProxies: append([]netip.Prefix(nil), configuration.TrustedProxies...),
 		catalog: configuration.Catalog, archiveWorkspace: configuration.ArchiveWorkspace, archiveWork: configuration.ArchiveWork,
 		notifications: configuration.Notifications, commands: configuration.Commands,
 		workerAPI: configuration.WorkerAPI, workers: configuration.Workers,
@@ -174,38 +188,42 @@ func New(configuration Configuration) (*Handler, error) {
 	if handler.workers != nil {
 		mux.HandleFunc("GET /api/v1/workers", handler.workerStatuses)
 	}
-	if handler.commands != nil || handler.archivists != nil || handler.drives != nil || handler.archiveIntake != nil || handler.archiveRuns != nil || handler.archiveTranscriptions != nil {
+	if handler.commands != nil || handler.archivists != nil || handler.drives != nil || handler.archiveIntake != nil || handler.archiveRuns != nil || handler.archiveTranscriptions != nil || handler.preservation != nil {
 		mux.HandleFunc("GET /api/v1/session", handler.session)
 	}
+	if handler.preservation != nil {
+		mux.HandleFunc("GET /archive-commit/{key}", handler.preservationCard)
+		mux.HandleFunc("POST /api/v1/archive-commit/{key}/approval", handler.mutation("archive.preservation.approve", "key", handler.approvePreservation))
+	}
 	if handler.commands != nil {
-		mux.HandleFunc("POST /api/v1/jobs", handler.createJob)
-		mux.HandleFunc("POST /api/v1/jobs/{jobID}/cancel", handler.cancelJob)
+		mux.HandleFunc("POST /api/v1/jobs", handler.mutation("archive.job.create", "", handler.createJob))
+		mux.HandleFunc("POST /api/v1/jobs/{jobID}/cancel", handler.mutation("archive.job.cancel", "jobID", handler.cancelJob))
 	}
 	if handler.archivists != nil {
 		mux.HandleFunc("GET /api/v1/archivist-hosts", handler.archivistHostStatuses)
 		if handler.archivistHostActivation != nil {
-			mux.HandleFunc("POST /api/v1/archivist-hosts/{archivistHostID}/start", handler.startArchivistHost)
+			mux.HandleFunc("POST /api/v1/archivist-hosts/{archivistHostID}/start", handler.mutation("archive.archivist.host.start", "archivistHostID", handler.startArchivistHost))
 		}
 		mux.HandleFunc("GET /api/v1/archivist-sessions", handler.archivistSessions)
-		mux.HandleFunc("POST /api/v1/archivist-sessions", handler.createArchivistSession)
-		mux.HandleFunc("POST /api/v1/archivist-sessions/{sessionID}/remove", handler.removeArchivistSession)
-		mux.HandleFunc("POST /api/v1/archivist-sessions/{sessionID}/turns", handler.createArchivistTurn)
-		mux.HandleFunc("POST /api/v1/action-cards/{cardID}/execute", handler.executeActionCard)
-		mux.HandleFunc("POST /api/v1/action-cards/{cardID}/reject", handler.rejectActionCard)
+		mux.HandleFunc("POST /api/v1/archivist-sessions", handler.mutation("archive.archivist.session.create", "", handler.createArchivistSession))
+		mux.HandleFunc("POST /api/v1/archivist-sessions/{sessionID}/remove", handler.mutation("archive.archivist.session.remove", "sessionID", handler.removeArchivistSession))
+		mux.HandleFunc("POST /api/v1/archivist-sessions/{sessionID}/turns", handler.mutation("archive.archivist.turn.create", "sessionID", handler.createArchivistTurn))
+		mux.HandleFunc("POST /api/v1/action-cards/{cardID}/execute", handler.mutation("archive.action_card.execute", "cardID", handler.executeActionCard))
+		mux.HandleFunc("POST /api/v1/action-cards/{cardID}/reject", handler.mutation("archive.action_card.reject", "cardID", handler.rejectActionCard))
 	}
 	if handler.drives != nil {
 		mux.HandleFunc("GET /api/v1/archive-intake", handler.archiveIntakeProjection)
 		mux.HandleFunc("GET /api/v1/archive-intake/{workspaceDriveID}/files", handler.archiveFolderFiles)
-		mux.HandleFunc("POST /api/v1/archive-intake/{workspaceDriveID}/override", handler.overrideArchiveIntakeDecision)
+		mux.HandleFunc("POST /api/v1/archive-intake/{workspaceDriveID}/override", handler.mutation("archive.intake.decision.override", "workspaceDriveID", handler.overrideArchiveIntakeDecision))
 	}
 	if handler.archiveIntake != nil {
-		mux.HandleFunc("POST /api/v1/archive-intake-sessions", handler.selectArchiveIntake)
+		mux.HandleFunc("POST /api/v1/archive-intake-sessions", handler.mutation("archive.intake.select", "", handler.selectArchiveIntake))
 	}
 	if handler.archiveRuns != nil {
-		mux.HandleFunc("POST /api/v1/archive-intake/runs", handler.startArchiveRun)
+		mux.HandleFunc("POST /api/v1/archive-intake/runs", handler.mutation("archive.run.start", "", handler.startArchiveRun))
 	}
 	if handler.archiveTranscriptions != nil {
-		mux.HandleFunc("POST /api/v1/archive-runs/{archiveRunID}/transcription", handler.startArchiveTranscription)
+		mux.HandleFunc("POST /api/v1/archive-runs/{archiveRunID}/transcription", handler.mutation("archive.transcription.start", "archiveRunID", handler.startArchiveTranscription))
 	}
 	mux.Handle("GET /api/v1/notifications", handler.notifications)
 	handler.router = securityHeaders(mux)
@@ -497,6 +515,12 @@ func forwardedAddresses(values []string) []netip.Addr {
 }
 
 func writeJSON(writer http.ResponseWriter, status int, value any) {
+	if receipt, ok := writer.(*mutationResponse); ok && receipt.inv != nil {
+		if err := receipt.finish(status, value); err != nil {
+			status = http.StatusServiceUnavailable
+			value = map[string]any{"error": map[string]string{"code": "CAPABILITY_EVIDENCE_UNAVAILABLE"}}
+		}
+	}
 	writer.Header().Set("Content-Type", "application/json; charset=utf-8")
 	writer.WriteHeader(status)
 	json.NewEncoder(writer).Encode(value)

@@ -308,9 +308,9 @@ func TestSourceTimelinePreservesOrderedWholeClipsAndCumulativeBoundaryMarkers(t 
 	}
 }
 
-// Requirement: ORG-007
 func TestTranscriptionPlanIncludesOnlyQCPassedRecordings(t *testing.T) {
 	input := organizationInput("ASSET-STT", "recording.mp4", 60_000, 6_000_000, 1920, 1080)
+	input.RenderSelection = &RenderSelection{Role: RoleRecording}
 	recording := OrganizationDecision{Disposition: vocabulary.OrganizationRenderRecordings, Inputs: []Input{input}}
 	asIs := OrganizationDecision{Disposition: vocabulary.OrganizationAsIs, Inputs: []Input{input}}
 	source := OrganizationDecision{Disposition: vocabulary.OrganizationCompileSourceSequence}
@@ -337,6 +337,22 @@ func TestTranscriptionPlanIncludesOnlyQCPassedRecordings(t *testing.T) {
 	for _, value := range []OrganizationDecision{source, hold} {
 		if got := PlanFollowUp(value, true); len(got) != 0 {
 			t.Fatalf("non-recording received STT plan: disposition=%s actions=%v", value.Disposition, got)
+		}
+	}
+	legacy := recording
+	legacy.Inputs = []Input{input}
+	legacy.Inputs[0].RenderSelection = nil
+	for _, tc := range []struct {
+		role *SourceRoleEvidence
+		want bool
+	}{
+		{nil, false}, {&SourceRoleEvidence{Role: RoleRecording, Strength: roleSuggested}, false},
+		{&SourceRoleEvidence{Role: RoleSource, Strength: roleExplicit}, false},
+		{&SourceRoleEvidence{Role: RoleRecording, Strength: roleExplicit}, true},
+	} {
+		legacy.SourceRole = tc.role
+		if got := TranscriptionEligible(legacy, true); got != tc.want {
+			t.Errorf("legacy role %+v: eligible=%v, want %v", tc.role, got, tc.want)
 		}
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"videoarchive/internal/adapter/sqliteevidence"
 	"videoarchive/internal/application/archiveintake"
 	"videoarchive/internal/application/archiveintakeworkspace"
 	"videoarchive/internal/application/archiveorganization"
@@ -604,6 +605,11 @@ func TestAdvisoryTurnPreparesSelectionAndConvertsArchiveStartToActionCard(t *tes
 
 // Requirement: MCP-011
 func TestRemediationTurnAppliesOnlyCurrentBoundDiagnosticRecovery(t *testing.T) {
+	store, err := sqliteevidence.Open(t.TempDir() + "/evidence.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
 	reference := archivistruntime.WorkReference{Kind: archivistruntime.WorkJob, WorkID: "JOB-RECOVERY-1", Revision: 3}
 	fingerprint := "0123456789abcdef01234567"
 	basis := []string{"EVD-DIAGNOSTIC-RECOVERY"}
@@ -625,6 +631,7 @@ func TestRemediationTurnAppliesOnlyCurrentBoundDiagnosticRecovery(t *testing.T) 
 		t.Fatal(err)
 	}
 	handler, err := New(Configuration{
+		Evidence:   store,
 		Archivists: fixtureArchivistRuntime{work: &reference, policy: archivistruntime.ToolPolicyRemediation},
 		Catalog:    fixtureCatalog{}, ArchiveWorkspace: fixtureArchiveWorkspace{}, Commands: fixtureCommands{},
 		WorkDiagnostics: diagnostics, WorkRecovery: recovery,
@@ -651,6 +658,11 @@ func TestRemediationTurnAppliesOnlyCurrentBoundDiagnosticRecovery(t *testing.T) 
 		`{"job_id":"JOB-OTHER","template_name":"final-edit","target_title":"other","reason":"not recovery"}`), "secret")
 	if denied.Code != http.StatusForbidden || !strings.Contains(denied.Body.String(), "MCP_REMEDIATION_POLICY_DENIED") {
 		t.Fatalf("remediation Turn exposed unrelated mutation: %d %s", denied.Code, denied.Body.String())
+	}
+	recent, err := store.RecentCapabilityRuns(context.Background())
+	if err != nil || len(recent) != 3 || recent[0].ErrorClass != "MCP_REMEDIATION_POLICY_DENIED" || recent[1].ErrorClass != "MCP_WORK_RECOVERY_REJECTED" ||
+		recent[2].ToolCallID != "CALL-RECOVERY" || !slices.Contains(recent[2].ResultIDs, "EVD-RECOVERY-1") || !slices.Contains(recent[2].VerificationReferences, fingerprint) {
+		t.Fatalf("recovery receipts %+v err=%v", recent, err)
 	}
 
 	terminalReference := archivistruntime.WorkReference{Kind: archivistruntime.WorkJob, WorkID: "JOB-PACKAGE-FAILED", Revision: 12}

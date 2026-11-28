@@ -12,7 +12,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -216,12 +219,17 @@ worker:
 	}
 	outputPaths := make(map[string][]string)
 	var marker execution.StepOutput
+	var verifiedPublishedCuts bool
 	for _, step := range state.Steps {
 		if step.ExecutorKind != vocabulary.ExecutorWorker {
 			continue
 		}
 		if step.OutputRecord == nil {
 			t.Fatalf("completed Windows Step has no output record: %s", step.Workflow.ID)
+		}
+		if step.Workflow.ID == "qc" && len(step.OutputRecord.Outputs) == 1 && step.ExecutionSpec != nil && len(step.ExecutionSpec.Inputs) == 1 {
+			proof := execution.VerifiedCutMarkersReference(step.OutputRecord.Outputs[0].ID, step.ExecutionSpec.Inputs[0].Checksum)
+			verifiedPublishedCuts = slices.Contains(step.OutputRecord.VerificationReferences, proof)
 		}
 		for _, output := range step.OutputRecord.Outputs {
 			outputPaths[step.Workflow.ID] = append(outputPaths[step.Workflow.ID], output.RelativePath)
@@ -243,10 +251,15 @@ worker:
 		t.Fatalf("Windows QC evidence is incomplete: %s err=%v", qcPayload, err)
 	}
 	metadataPayload, err := workingCapability.ReadFile(outputPaths["organize"][0])
-	var metadata archivebundle.Metadata
-	if err != nil || json.Unmarshal(metadataPayload, &metadata) != nil || metadata.Disposition != vocabulary.OrganizationCompileSourceSequence || metadata.ProfileReference != "archive-1080p-20mbps@v1" {
+	var channel struct {
+		archivebundle.Metadata
+		Timeline organization.SourceTimeline `json:"source_timeline"`
+	}
+	if err != nil || json.Unmarshal(metadataPayload, &channel) != nil || channel.LayoutVersion != archive.PackageLayoutEventFolder ||
+		channel.Disposition != vocabulary.OrganizationCompileSourceSequence || channel.ProfileReference != "archive-1080p-20mbps@v1" {
 		t.Fatalf("Windows organized bundle is incomplete: %s err=%v", metadataPayload, err)
 	}
+	metadata := channel.Metadata
 	markerBytes, err := workingCapability.ReadFile(marker.RelativePath)
 	if err != nil {
 		t.Fatal(err)
@@ -261,6 +274,31 @@ worker:
 	if timeline.Validate() != nil || len(timeline.Markers) != 2 || timeline.Markers[0].AtMillis != 2000 || timeline.Markers[1].AtMillis != 4000 {
 		t.Fatalf("unexpected cut boundaries: %+v", timeline)
 	}
+	if !verifiedPublishedCuts || !reflect.DeepEqual(channel.Timeline, timeline) || path.Dir(metadata.VideoPath) != path.Dir(outputPaths["organize"][0]) {
+		t.Fatalf("published timeline or event folder differs from the render: %+v", channel)
+	}
+	movie, err := workingCapability.ExternalProcessPath(metadata.VideoPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chapterData, err := exec.Command(ffprobeExecutable, "-v", "error", "-show_chapters", "-of", "json", movie).Output()
+	var probe struct {
+		Chapters []struct {
+			StartTime string `json:"start_time"`
+			Tags      struct {
+				Title string `json:"title"`
+			} `json:"tags"`
+		} `json:"chapters"`
+	}
+	if err != nil || json.Unmarshal(chapterData, &probe) != nil || len(probe.Chapters) != len(timeline.Clips) {
+		t.Fatalf("published MP4 chapter count differs from the cut list: %s %v", chapterData, err)
+	}
+	for i, chapter := range probe.Chapters {
+		start, err := time.ParseDuration(chapter.StartTime + "s")
+		if err != nil || start != time.Duration(2*i)*time.Second || chapter.Tags.Title != timeline.Clips[i].OriginalAssetID {
+			t.Fatalf("published chapter %d: %+v", i, chapter)
+		}
+	}
 	_, markerHash, err := workingCapability.FileSHA256(marker.RelativePath)
 	if err != nil || markerHash != marker.Checksum {
 		t.Fatalf("marker differs from its Worker receipt: %v", err)
@@ -274,17 +312,15 @@ worker:
 	if metadata.Revision != 1 || packages[0]["package_revision"] != "1" || packages[0]["archive_package_id"] != metadata.PackageID || packages[0]["result_video_path"] != metadata.VideoPath || packages[0]["source_count"] != "3" {
 		t.Fatalf("catalog does not identify the sequence package: %+v", packages[0])
 	}
-	info, err := workingCapability.ReadFile(metadata.VideoInfoPath)
-	if err != nil {
-		t.Fatal(err)
+	if len(metadata.Sources) != len(originalChecksums) {
+		t.Fatalf("published source count: %d", len(metadata.Sources))
 	}
-	details := windowsCSVRows(t, info, len(originalChecksums))
 	seen := make(map[string]bool)
-	for _, row := range details {
-		name := row["source_relative_path"]
+	for _, source := range metadata.Sources {
+		name := source.RelativePath
 		before, known := originalChecksums[name]
-		if !known || seen[name] || row["source_name"] != filepath.Base(name) || row["source_checksum"] != before {
-			t.Fatalf("unexpected source detail: %+v", row)
+		if !known || seen[name] || source.OriginalName != filepath.Base(name) || source.Checksum != before {
+			t.Fatalf("unexpected source detail: %+v", source)
 		}
 		seen[name] = true
 	}
@@ -304,7 +340,8 @@ worker:
 		"requirement_id": "APP-005", "host": hostname, "job_id": jobID,
 		"worker_restarted": true, "sequence_output_count": len(outputPaths["sequence_render"]),
 		"cut_marker_millis": []int64{timeline.Markers[0].AtMillis, timeline.Markers[1].AtMillis},
-		"qc":                "PASSED", "catalog_rows": len(packages), "source_detail_rows": len(details), "source_checksum_unchanged": true,
+		"qc":                "PASSED", "catalog_rows": len(packages), "source_detail_rows": len(metadata.Sources), "source_checksum_unchanged": true,
+		"published_mp4_chapters": len(probe.Chapters), "event_folder": path.Dir(metadata.VideoPath),
 	})
 	t.Logf("acceptance_evidence=%s", evidence)
 }

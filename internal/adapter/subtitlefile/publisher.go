@@ -76,12 +76,7 @@ func (publisher *Publisher) Publish(request Request) (subtitle.Subtitle, error) 
 	digest := sha256.Sum256(verified)
 	artifact := archive.Artifact{
 		ID: strings.TrimSpace(request.SubtitleID), Path: publishedPath, Size: int64(len(verified)), Checksum: hex.EncodeToString(digest[:]),
-		Origin: archive.Provenance{
-			OriginalAssetID:  request.Transcript.Artifact.Origin.OriginalAssetID,
-			InputArtifactIDs: []string{request.Transcript.Artifact.ID},
-			ProcessingKind:   vocabulary.ProcessingSTT, ProcessorVersion: publisher.processorVersion,
-			ProfileVersion: profile.Reference(), CreatedBy: publisher.workerID, CreatedAt: publisher.clock(),
-		},
+		Origin: request.Transcript.Artifact.ChildProvenance(vocabulary.ProcessingSTT, publisher.processorVersion, profile.Reference(), publisher.workerID, publisher.clock()),
 	}
 	result, err := subtitle.NewSubtitle(artifact, profile, request.Transcript)
 	if err != nil {

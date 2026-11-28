@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"videoarchive/internal/adapter/sqlitecommand"
+	"videoarchive/internal/adapter/sqliteevidence"
 	"videoarchive/internal/core/command"
 	"videoarchive/internal/core/security"
 	"videoarchive/internal/core/vocabulary"
@@ -45,7 +46,8 @@ func TestControlMonitorLogsEachOutageAndRecoveryWithItsRunBoundary(t *testing.T)
 	prior := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&out, nil)))
 	defer slog.SetDefault(prior)
-	store, err := sqlitecommand.Open(t.TempDir() + "/monitor.db")
+	path := t.TempDir() + "/monitor.db"
+	store, err := sqlitecommand.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,19 +56,30 @@ func TestControlMonitorLogsEachOutageAndRecoveryWithItsRunBoundary(t *testing.T)
 	ctx := context.Background()
 	failed := errors.New("private-error-sentinel")
 	a, b := monitorKey{"AUTO_TRANSCRIPTION_START", "RUN-A"}, monitorKey{"ARCHIVIST_RECALL", "RUN-B"}
-	health.observe(ctx, a, 4, nil)
-	health.observe(ctx, a, 4, failed)
+	health.observe(ctx, a, 4, time.Now(), nil)
+	health.observe(ctx, a, 4, time.Now(), failed)
 	health = newMonitorHealth(store, time.Now)
-	health.observe(ctx, a, 4, failed)
-	health.observe(ctx, b, 7, failed)
-	health.observe(ctx, a, 5, nil)
-	health.observe(ctx, a, 5, nil)
+	health.observe(ctx, a, 4, time.Now(), failed)
+	health.observe(ctx, b, 7, time.Now(), failed)
+	health.observe(ctx, a, 5, time.Now(), nil)
+	health.observe(ctx, a, 5, time.Now(), nil)
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	health.observe(canceled, b, 7, context.Canceled)
+	health.observe(canceled, b, 7, time.Now(), context.Canceled)
 	history, err := store.RecentMonitorTransitions(ctx)
 	if err != nil || len(history) != 3 || history[0].State != "RECOVERED" || history[0].Revision != 5 || history[1].Cause != "CAUSE_UNCLASSIFIED" || history[2].EvidenceID == "" {
 		t.Fatalf("missing durable monitor history: %+v %v", history, err)
+	}
+	reader, err := sqliteevidence.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	for _, transition := range history {
+		rows, err := reader.ByRun(ctx, transition.CapabilityRunID)
+		if err != nil || len(rows) != 3 || rows[2].ErrorClass != transition.Cause || rows[2].TargetID != transition.ArchiveRunID || rows[2].FinishedAt != transition.ObservedAt {
+			t.Fatalf("missing common monitor receipt %+v: %+v %v", transition, rows, err)
+		}
 	}
 	if monitorCause(command.ErrRevisionConflict) != "REVISION_CONFLICT" {
 		t.Fatal("lost typed control cause")
