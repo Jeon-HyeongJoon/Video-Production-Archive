@@ -3,8 +3,6 @@ package httpmcp
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -29,6 +27,7 @@ import (
 	"videoarchive/internal/core/command"
 	"videoarchive/internal/core/job"
 	"videoarchive/internal/core/organization"
+	"videoarchive/internal/core/stableid"
 	"videoarchive/internal/core/vocabulary"
 )
 
@@ -765,7 +764,7 @@ func (handler *Handler) selectArchiveIntakeSource(writer http.ResponseWriter, re
 		handler.failTool(writer, request, call, http.StatusConflict, "MCP_INTAKE_CANDIDATE_STALE", input.WorkspaceDriveID)
 		return
 	}
-	sessionID := stableToolTarget("INTAKE-MCP", call.SessionID, call.TurnID, input.WorkspaceDriveID)
+	sessionID := stableid.FromParts("INTAKE-MCP", call.SessionID, call.TurnID, input.WorkspaceDriveID)
 	if drive.SelectionSessionID != sessionID {
 		access, selectErr := handler.intakeSelector.Select(request.Context(), appintake.SelectRequest{
 			SessionID: sessionID, VolumeID: input.WorkspaceDriveID, ExpectedCandidateRevision: input.ExpectedCandidateRevision,
@@ -858,7 +857,7 @@ func (handler *Handler) pinArchiveIntakeSelection(writer http.ResponseWriter, re
 		handler.failTool(writer, request, call, http.StatusConflict, "MCP_INTAKE_SELECTION_CONFLICT", input.WorkspaceDriveID)
 		return
 	}
-	runID := stableToolTarget("ARCHIVE-RUN", call.SessionID, call.TurnID, strings.Join(selection.FolderIDs, "\x00"))
+	runID := stableid.FromParts("ARCHIVE-RUN", call.SessionID, call.TurnID, strings.Join(selection.FolderIDs, "\x00"))
 	if !handler.completeTool(writer, request.Context(), call, drive.WorkspaceDriveID, "COMPLETED") {
 		return
 	}
@@ -888,11 +887,6 @@ func matchesAllTokens(value string, tokens []string) bool {
 		}
 	}
 	return true
-}
-
-func stableToolTarget(prefix string, parts ...string) string {
-	digest := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
-	return prefix + "-" + hex.EncodeToString(digest[:12])
 }
 
 func decodeToolInput(raw json.RawMessage, target any) bool {
@@ -1202,8 +1196,7 @@ func validArchivistDisposition(disposition vocabulary.OrganizationDisposition, t
 }
 
 func holdDecisionID(call callRequest, folder archiveintakeworkspace.FolderView) string {
-	digest := sha256.Sum256([]byte(call.SessionID + "\x00" + call.ToolCallID + "\x00" + folder.DecisionID + "\x00" + folder.Folder))
-	return "DECISION-" + hex.EncodeToString(digest[:12])
+	return stableid.FromParts("DECISION", call.SessionID, call.ToolCallID, folder.DecisionID, folder.Folder)
 }
 
 func (handler *Handler) startArchiveRun(writer http.ResponseWriter, request *http.Request, call callRequest, policy archivistruntime.ArchivistTurnToolPolicy) {

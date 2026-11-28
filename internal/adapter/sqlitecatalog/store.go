@@ -445,6 +445,18 @@ func (store *Store) AppendTranscript(ctx context.Context, transcript transcripti
 		transcript.Artifact.ID, payload, transcript.Artifact.Origin.OriginalAssetID, sqlitebase.FormatTime(transcript.Artifact.Origin.CreatedAt))
 }
 
+func scanTranscript(rows *sql.Rows) (transcription.Transcript, error) {
+	var transcript transcription.Transcript
+	var payload []byte
+	if err := rows.Scan(&payload); err != nil {
+		return transcript, err
+	}
+	if json.Unmarshal(payload, &transcript) != nil || transcript.Validate() != nil {
+		return transcription.Transcript{}, ErrRecordConflict
+	}
+	return transcript, nil
+}
+
 func (store *Store) TranscriptsByOriginal(ctx context.Context, originalAssetID string) ([]transcription.Transcript, error) {
 	rows, err := store.db.QueryContext(ctx, `
 		SELECT payload FROM transcripts WHERE original_asset_id = ? ORDER BY created_at, transcript_id
@@ -455,13 +467,9 @@ func (store *Store) TranscriptsByOriginal(ctx context.Context, originalAssetID s
 	defer rows.Close()
 	var transcripts []transcription.Transcript
 	for rows.Next() {
-		var payload []byte
-		if err := rows.Scan(&payload); err != nil {
+		transcript, err := scanTranscript(rows)
+		if err != nil {
 			return nil, err
-		}
-		var transcript transcription.Transcript
-		if err := json.Unmarshal(payload, &transcript); err != nil || transcript.Validate() != nil {
-			return nil, ErrRecordConflict
 		}
 		transcripts = append(transcripts, transcript)
 	}
@@ -488,13 +496,9 @@ func (store *Store) SearchTranscripts(ctx context.Context, text string) ([]trans
 	defer rows.Close()
 	var hits []transcription.SearchHit
 	for rows.Next() {
-		var payload []byte
-		if err := rows.Scan(&payload); err != nil {
+		transcript, err := scanTranscript(rows)
+		if err != nil {
 			return nil, err
-		}
-		var transcript transcription.Transcript
-		if err := json.Unmarshal(payload, &transcript); err != nil || transcript.Validate() != nil {
-			return nil, ErrRecordConflict
 		}
 		for _, segment := range transcript.Content.Segments {
 			if strings.Contains(strings.ToLower(segment.Text), normalizedText) {

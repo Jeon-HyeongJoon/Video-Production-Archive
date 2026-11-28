@@ -11,11 +11,7 @@ import (
 // PublishInitialAt executes a pre-event organize specification. Its fixed
 // metadata output selects the original writer before any file is changed.
 func (p *Publisher) PublishInitialAt(r InitialRequest, target string) (Package, error) {
-	names := make([]string, 0, len(r.Sources))
-	for _, s := range r.Sources {
-		names = append(names, s.OriginalName)
-	}
-	flat, err := archive.PresentFlatPackage(r.PackageID, r.MediaFolder, names)
+	flat, err := archive.PresentFlatPackage(r.PackageID, r.MediaFolder, originalNames(r.Sources))
 	if err != nil {
 		return Package{}, err
 	}

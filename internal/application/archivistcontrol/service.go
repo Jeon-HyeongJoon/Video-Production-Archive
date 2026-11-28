@@ -271,14 +271,6 @@ func (service *Service) RemoveSession(ctx context.Context, sessionID string) err
 	return service.store.RetireSession(ctx, sessionID, service.now().UTC())
 }
 
-func (service *Service) SubmitTurn(ctx context.Context, sessionID, turnID, requestID, prompt string) (TurnRecord, error) {
-	return service.SubmitTurnWithDriveSelection(ctx, sessionID, turnID, requestID, prompt, nil)
-}
-
-func (service *Service) SubmitTurnWithDriveSelection(ctx context.Context, sessionID, turnID, requestID, prompt string, selection *archivistruntime.DriveSelection) (TurnRecord, error) {
-	return service.SubmitTurnWithReferences(ctx, sessionID, turnID, requestID, prompt, selection, nil)
-}
-
 func (service *Service) SubmitTurnWithReferences(ctx context.Context, sessionID, turnID, requestID, prompt string, selection *archivistruntime.DriveSelection, work *archivistruntime.WorkReference) (TurnRecord, error) {
 	return service.submitTurn(ctx, sessionID, turnID, requestID, prompt, selection, work, archivistruntime.ToolPolicyStandard)
 }

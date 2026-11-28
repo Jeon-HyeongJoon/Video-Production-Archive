@@ -6,23 +6,11 @@
 import { html, useState } from "../lib.js";
 import { label, stageSignal, stateSignal, finishedSteps, formatCount, formatPercent, shortTime, clockTime, dateOnly, mediaDuration, itemProgressText, inspectionPhaseText, mutation, newID } from "../core.js";
 import {
-  ui, mutationsLocked, refresh, jobOf, jobDetail, jobMedia, jobLane, workOf, workDetail, fixedWorkScopeText, workText, workTitle, linkedFolder, completion, folderProblem, isRunning, openNewWork, driveName,
+  ui, mutationsLocked, refresh, jobOf, jobDetail, jobMedia, jobLane, laneText, LANE_KIND, workDetail, fixedWorkScopeText, workTitle, linkedFolder, completion, folderProblem, isRunning, openNewWork, driveName,
 } from "../store.js";
 import { route, go } from "../router.js";
 import { StatusIcon, Chevron, Swap, Meter, Fold, Crumbs, Fact, Empty, Skeleton, useLinger } from "../ui.js";
 import { StatusLine, titleShared } from "./drive.js";
-
-const LANE = { fault: ["실패", "fault"], decide: ["직접 확인 필요", "decide"], work: ["처리 중", "work"], resource: ["작업 PC 여유 대기", "idle"], paused: ["일시 정지", "idle"], queue: ["시작 대기", "idle"], done: ["완료", "done"] };
-
-export function laneText(job) {
-  const lane = jobLane(job) || "done";
-  const work = workOf(job.job_id);
-  if (lane === "fault" && work?.state === "FAILED") return workText(work);
-  if (lane === "decide") return job.wait_reason ? `${label("wait", job.wait_reason)} 필요` : "직접 확인 필요";
-  if (lane === "resource" && job.wait_reason) return `${label("wait", job.wait_reason)} 대기`;
-  if (job.step_state === "CANCELLED") return "취소됨";
-  return LANE[lane]?.[0] || label("step", job.step_state);
-}
 
 function mediaDate(value) {
   if (!value || String(value).startsWith("0001-01-01")) return "날짜 없음";
@@ -247,7 +235,7 @@ export function JobScreen({ id }) {
     html`<div key="head" class="page-head">
       <div class="detail-title">
         <h1 id="job-title" class=${titleShared(route.value.full) ? "shared" : null}>${title}</h1>
-        <span class="state job-head-state" data-signal=${LANE[lane]?.[1]} title=${summary.step_state}><${StatusIcon} kind=${LANE[lane]?.[1] || stateSignal(summary.step_state)} /><${Swap} text=${laneText(summary)} /></span>
+        <span class="state job-head-state" data-signal=${LANE_KIND[lane]} title=${summary.step_state}><${StatusIcon} kind=${LANE_KIND[lane] || stateSignal(summary.step_state)} /><${Swap} text=${laneText(summary)} /></span>
       </div>
       <div class="page-actions">
         <${ProblemAction} linked=${linked} />

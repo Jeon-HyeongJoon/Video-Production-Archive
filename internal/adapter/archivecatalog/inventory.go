@@ -98,7 +98,7 @@ func (r *Reconciler) scanPackages() ([]PackageRow, []VerificationEntry, Coverage
 			}
 			first, readErr := csv.NewReader(file).Read()
 			file.Close()
-			c.legacyRoot = readErr == nil && (equalStrings(first, legacyHeader) || equalStrings(first, header))
+			c.legacyRoot = readErr == nil && (slices.Equal(first, legacyHeader) || slices.Equal(first, header))
 			continue
 		case "packages", "catalog":
 			legacy = true

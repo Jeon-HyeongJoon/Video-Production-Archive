@@ -74,7 +74,6 @@ type ArchivistWorkspace interface {
 	CreateSession(context.Context, archivistruntime.SessionSpec, string) (archivistcontrol.SessionRecord, error)
 	CreateArchivist(context.Context, string, string, string, string) (archivistcontrol.SessionRecord, error)
 	RemoveSession(context.Context, string) error
-	SubmitTurnWithDriveSelection(context.Context, string, string, string, string, *archivistruntime.DriveSelection) (archivistcontrol.TurnRecord, error)
 	SubmitDiagnosticTurn(context.Context, string, string, string, string, *archivistruntime.WorkReference) (archivistcontrol.TurnRecord, error)
 	SubmitTurnWithReferences(context.Context, string, string, string, string, *archivistruntime.DriveSelection, *archivistruntime.WorkReference) (archivistcontrol.TurnRecord, error)
 	Projection(context.Context) ([]archivistcontrol.SessionProjection, error)

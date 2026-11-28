@@ -2,8 +2,6 @@ package archivetranscription
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"path"
 	"sort"
@@ -19,6 +17,7 @@ import (
 	"videoarchive/internal/core/organization"
 	"videoarchive/internal/core/pipeline"
 	"videoarchive/internal/core/resource"
+	"videoarchive/internal/core/stableid"
 	"videoarchive/internal/core/vocabulary"
 )
 
@@ -166,21 +165,21 @@ func (service *Service) Start(ctx context.Context, request StartRequest) (Result
 
 func (service *Service) createJob(request StartRequest, archiveRun archiverun.State, recording StoredRecording) (string, error) {
 	template := pipeline.ArchiveTranscription()
-	jobID := stableID("STT-JOB", archiveRun.ID, recording.ArchivePackageID)
+	jobID := stableid.FromParts("STT-JOB", archiveRun.ID, recording.ArchivePackageID)
 	audioProfile, err := audio.KoreanSpeechEnhancementProfile(2)
 	if err != nil {
 		return "", err
 	}
 	videoArtifactID := recording.VideoArtifactID
 	if videoArtifactID == "" {
-		videoArtifactID = stableID("ARCHIVE-VIDEO", recording.ArchivePackageID, strconv.FormatUint(recording.ArchivePackageRevision, 10))
+		videoArtifactID = stableid.FromParts("ARCHIVE-VIDEO", recording.ArchivePackageID, strconv.FormatUint(recording.ArchivePackageRevision, 10))
 	}
 	input := execution.InputReference{
 		OriginalAssetID: recording.OriginalAssetID, ArtifactID: videoArtifactID,
 		StorageID: archiveRun.ArchiveStorageID, RelativePath: recording.VideoRelativePath,
 		AudioStreamIndex: recording.AudioStreamIndex, Checksum: recording.VideoChecksum, Kind: execution.OutputRendition, HasAudio: recording.TranscriptionEligible,
 	}
-	audioID := stableID("AUDIO", recording.OrganizationDecisionID, videoArtifactID)
+	audioID := stableid.FromParts("AUDIO", recording.OrganizationDecisionID, videoArtifactID)
 	spec, err := execution.NewStepExecutionSpec(execution.StepExecutionSpec{
 		JobID: jobID, StepID: "audio", TemplateName: template.Name,
 		Operation: execution.OperationExtractSpeechAudio,
@@ -205,7 +204,7 @@ func (service *Service) createJob(request StartRequest, archiveRun archiverun.St
 	if err != nil {
 		return "", err
 	}
-	commandID := stableID("COMMAND", jobID)
+	commandID := stableid.FromParts("COMMAND", jobID)
 	requestedVia := "APPLICATION"
 	if request.Actor.Type == vocabulary.ActorArchivist {
 		requestedVia = "mcp"
@@ -287,9 +286,4 @@ func validateStoredRecording(archiveRun archiverun.State, recording StoredRecord
 		return ErrInvalidStoredResult
 	}
 	return nil
-}
-
-func stableID(prefix string, values ...string) string {
-	digest := sha256.Sum256([]byte(strings.Join(values, "\x00")))
-	return prefix + "-" + hex.EncodeToString(digest[:12])
 }

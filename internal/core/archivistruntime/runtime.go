@@ -276,10 +276,6 @@ func NewTurnWithReferences(id, sessionID, requestID string, source *DriveSelecti
 	return turn, nil
 }
 
-func NewSystemTurnWithDriveSelection(id, sessionID, requestID string, source DriveSelection) (Turn, error) {
-	return NewSystemTurnWithReferences(id, sessionID, requestID, source, nil)
-}
-
 func NewSystemTurnWithReferences(id, sessionID, requestID string, source DriveSelection, work *WorkReference) (Turn, error) {
 	turn, err := NewTurnWithReferences(id, sessionID, requestID, &source, work)
 	if err != nil {

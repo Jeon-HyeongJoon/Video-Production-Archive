@@ -85,12 +85,7 @@ func (renderer *SequenceRenderer) Render(ctx context.Context, request SequenceRe
 		return SequenceResult{}, ErrInvalidRequest
 	}
 	if request.OutputRoot != nil {
-		temporaryArtifactPath, temporaryOK := normalizeArtifactPath(request.TemporaryArtifactPath)
-		temporaryResolved, temporaryErr := request.OutputRoot.ExternalProcessPath(temporaryArtifactPath)
-		publishedResolved, publishedErr := request.OutputRoot.ExternalProcessPath(artifactPath)
-		if !temporaryOK || temporaryArtifactPath == artifactPath || path.Dir(temporaryArtifactPath) != path.Dir(artifactPath) ||
-			temporaryErr != nil || publishedErr != nil || filepath.Clean(temporaryResolved) != filepath.Clean(request.TemporaryOutputPath) ||
-			filepath.Clean(publishedResolved) != filepath.Clean(request.PublishedOutputPath) {
+		if !matchesStorageOutput(request.OutputRoot, request.TemporaryArtifactPath, artifactPath, request.TemporaryOutputPath, request.PublishedOutputPath) {
 			return SequenceResult{}, ErrInvalidRequest
 		}
 	}
@@ -191,13 +186,7 @@ func (renderer *SequenceRenderer) Render(ctx context.Context, request SequenceRe
 		return SequenceResult{}, errors.Join(ErrRenderFailed, err)
 	}
 
-	var videoSize int64
-	var videoChecksum string
-	if request.OutputRoot != nil {
-		videoSize, videoChecksum, err = request.OutputRoot.FileSHA256(artifactPath)
-	} else {
-		videoSize, videoChecksum, err = hashFile(request.PublishedOutputPath)
-	}
+	videoSize, videoChecksum, err := publishedFileHash(request.OutputRoot, artifactPath, request.PublishedOutputPath)
 	if err != nil || videoSize <= 0 {
 		return SequenceResult{}, errors.Join(ErrRenderFailed, err)
 	}

@@ -483,13 +483,10 @@ func projectStandaloneWork(value archiveworkspace.JobSummary) workSummaryView {
 	return projectWorkSummary(archivework.StandaloneSummary(value))
 }
 
-func projectWorkDetail(value archivework.View) workDetailView {
-	result := workDetailView{Summary: projectWorkSummary(value.Summary), FolderIDs: append([]string(nil), value.FolderIDs...)}
-	for _, child := range value.Children {
-		result.Children = append(result.Children, workChildJobView{Role: string(child.Role), Folder: child.Folder, Job: projectJobSummary(child.Job), TranscriptReviews: projectTranscriptQualities(child.TranscriptReviews)})
-	}
-	for _, completed := range value.CompletedWork {
-		result.CompletedWork = append(result.CompletedWork, driveCompletedWorkView{
+func projectCompletedWork(values []archiveintakeworkspace.CompletedWorkView) []driveCompletedWorkView {
+	var result []driveCompletedWorkView
+	for _, completed := range values {
+		result = append(result, driveCompletedWorkView{
 			ArchiveRunID: completed.ArchiveRunID, Folder: completed.Folder, JobID: completed.JobID,
 			Disposition: string(completed.Disposition), ProfileReference: completed.ProfileReference,
 			SourceVideoCount: completed.SourceVideoCount, ArchiveStorageID: completed.ArchiveStorageID,
@@ -498,6 +495,17 @@ func projectWorkDetail(value archivework.View) workDetailView {
 			ArchiveRelativePath: completed.ArchiveRelativePath,
 			ArchiveState:        string(completed.ArchiveState), CompletedAt: completed.CompletedAt,
 		})
+	}
+	return result
+}
+
+func projectWorkDetail(value archivework.View) workDetailView {
+	result := workDetailView{
+		Summary: projectWorkSummary(value.Summary), FolderIDs: append([]string(nil), value.FolderIDs...),
+		CompletedWork: projectCompletedWork(value.CompletedWork),
+	}
+	for _, child := range value.Children {
+		result.Children = append(result.Children, workChildJobView{Role: string(child.Role), Folder: child.Folder, Job: projectJobSummary(child.Job), TranscriptReviews: projectTranscriptQualities(child.TranscriptReviews)})
 	}
 	for _, failure := range value.Failures {
 		result.Failures = append(result.Failures, workFailureView{

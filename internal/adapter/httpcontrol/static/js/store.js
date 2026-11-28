@@ -95,7 +95,7 @@ function setValue(holder, kind, value) {
   holder.value = value;
 }
 
-export const folderKey = (driveID, folder) => `${driveID}\u0001${folder}`;
+const folderKey = (driveID, folder) => `${driveID}\u0001${folder}`;
 
 // A drive's folders are records of their own. The drive keeps the names of
 // its ArchiveRun's fixed scope and of its whole discovered inventory; a scope
@@ -169,7 +169,7 @@ export function driveView(id) {
       store.driveIds.value;
       const current = store.drives.get(id)?.value;
       if (!current) return null;
-      const read = (name) => store.folders.get(folderKey(id, name))?.value;
+      const read = (name) => folderOf(id, name);
       const inventoryFolders = current.inventory.map(read).filter(Boolean).map((folder) => {
         if (folder.inventory_video_count == null || (!folder.video_count_unknown && folder.inventory_video_count === folder.video_count)) return folder;
         return { ...folder, video_count: folder.inventory_video_count, video_count_unknown: false };
@@ -183,7 +183,6 @@ export function driveView(id) {
 
 export const allDrives = computed(() => store.driveIds.value.map((id) => driveView(id)).filter(Boolean));
 export const allWork = computed(() => store.workIds.value.map((id) => store.works.get(id)?.value).filter(Boolean));
-export const allJobs = computed(() => store.jobIds.value.map((id) => store.jobs.get(id)?.value).filter(Boolean));
 export const allSessions = computed(() => store.sessionIds.value.map((id) => store.sessions.get(id)?.value).filter(Boolean));
 
 // ─── Refresh ────────────────────────────────────────────────────────────────
@@ -663,7 +662,19 @@ export function workTitle(work) {
 }
 
 const LANE_RANK = { fault: 5, decide: 4, work: 3, resource: 2, queue: 1, done: 0 };
-const LANE_KIND = { fault: "fault", decide: "decide", work: "work", resource: "idle", paused: "idle", queue: "idle", done: "done" };
+export const LANE_KIND = { fault: "fault", decide: "decide", work: "work", resource: "idle", paused: "idle", queue: "idle", done: "done" };
+
+const JOB_LANE_TEXT = { fault: "실패", decide: "직접 확인 필요", work: "처리 중", resource: "작업 PC 여유 대기", paused: "일시 정지", queue: "시작 대기", done: "완료" };
+
+export function laneText(job) {
+  const lane = jobLane(job) || "done";
+  const work = workOf(job.job_id);
+  if (lane === "fault" && work?.state === "FAILED") return workText(work);
+  if (lane === "decide") return job.wait_reason ? `${label("wait", job.wait_reason)} 필요` : "직접 확인 필요";
+  if (lane === "resource" && job.wait_reason) return `${label("wait", job.wait_reason)} 대기`;
+  if (job.step_state === "CANCELLED") return "취소됨";
+  return JOB_LANE_TEXT[lane] || label("step", job.step_state);
+}
 
 // The selected folders exist before inspection has produced folder decisions.
 // Only use the drive still anchored to this run.

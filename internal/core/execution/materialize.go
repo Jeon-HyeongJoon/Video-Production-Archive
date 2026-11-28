@@ -13,6 +13,7 @@ import (
 
 	"videoarchive/internal/core/archive"
 	"videoarchive/internal/core/pipeline"
+	"videoarchive/internal/core/stableid"
 )
 
 var ErrCannotMaterializeStepExecutionSpec = errors.New("dependent Step execution spec cannot be materialized")
@@ -110,7 +111,7 @@ func MaterializeDependentStepExecutionSpec(request MaterializeRequest) (StepExec
 			}
 		}
 		for _, input := range inputs {
-			id := stableExecutionID("QC", parameters.OrganizationDecisionID, input.ArtifactID)
+			id := stableid.FromParts("QC", parameters.OrganizationDecisionID, input.ArtifactID)
 			outputs = append(outputs, OutputTarget{ID: id, Kind: OutputQCAssessment, StorageID: input.StorageID, RelativePath: path.Join("staging", request.JobID, "qc", id+".json")})
 		}
 	case "organize":
@@ -151,7 +152,7 @@ func MaterializeDependentStepExecutionSpec(request MaterializeRequest) (StepExec
 			inputs = append(inputs, originalInputs...)
 		}
 		for _, input := range inputs {
-			id := stableExecutionID("AUDIO", parameters.OrganizationDecisionID, input.ArtifactID)
+			id := stableid.FromParts("AUDIO", parameters.OrganizationDecisionID, input.ArtifactID)
 			outputs = append(outputs, OutputTarget{ID: id, Kind: OutputAudio, StorageID: input.StorageID, RelativePath: path.Join("staging", request.JobID, "audio", id+".wav"), OriginalAssetID: input.OriginalAssetID})
 		}
 	case "transcript":
@@ -159,7 +160,7 @@ func MaterializeDependentStepExecutionSpec(request MaterializeRequest) (StepExec
 		profileReference = "event-ko@v1"
 		inputs = inputsFromOutputs(allOutputs, outputOriginals, OutputAudio)
 		for _, input := range inputs {
-			id := stableExecutionID("TRANSCRIPT", parameters.OrganizationDecisionID, input.ArtifactID)
+			id := stableid.FromParts("TRANSCRIPT", parameters.OrganizationDecisionID, input.ArtifactID)
 			outputs = append(outputs, OutputTarget{ID: id, Kind: OutputTranscript, StorageID: input.StorageID, RelativePath: path.Join("staging", request.JobID, "transcript", id+".json"), OriginalAssetID: input.OriginalAssetID})
 		}
 	case "subtitle":
@@ -167,7 +168,7 @@ func MaterializeDependentStepExecutionSpec(request MaterializeRequest) (StepExec
 		profileReference = "event-srt@v1"
 		inputs = inputsFromOutputs(allOutputs, outputOriginals, OutputTranscript)
 		for _, input := range inputs {
-			id := stableExecutionID("SUBTITLE", parameters.OrganizationDecisionID, input.ArtifactID)
+			id := stableid.FromParts("SUBTITLE", parameters.OrganizationDecisionID, input.ArtifactID)
 			outputs = append(outputs, OutputTarget{ID: id, Kind: OutputSubtitle, StorageID: input.StorageID, RelativePath: path.Join("staging", request.JobID, "subtitle", id+".srt"), OriginalAssetID: input.OriginalAssetID})
 		}
 	case "transcript_text":
@@ -175,7 +176,7 @@ func MaterializeDependentStepExecutionSpec(request MaterializeRequest) (StepExec
 		profileReference = "plain-text-timecode@v1"
 		inputs = inputsFromOutputs(allOutputs, outputOriginals, OutputTranscript)
 		for _, input := range inputs {
-			id := stableExecutionID("TRANSCRIPT-TEXT", parameters.OrganizationDecisionID, input.ArtifactID)
+			id := stableid.FromParts("TRANSCRIPT-TEXT", parameters.OrganizationDecisionID, input.ArtifactID)
 			outputs = append(outputs, OutputTarget{ID: id, Kind: OutputTranscriptText, StorageID: input.StorageID, RelativePath: path.Join("staging", request.JobID, "transcript_text", id+".txt"), OriginalAssetID: input.OriginalAssetID})
 		}
 	case "archive_package_revision":
@@ -215,7 +216,7 @@ func MaterializeDependentStepExecutionSpec(request MaterializeRequest) (StepExec
 		operation = OperationWriteArchiveCatalog
 		inputs = inputsFromOutputs(allOutputs, outputOriginals, OutputOrganizedMedia, OutputArchiveRevision)
 		if len(inputs) > 0 {
-			id := stableExecutionID("CATALOG", parameters.ArchiveStorageID, parameters.OrganizationDecisionID)
+			id := stableid.FromParts("CATALOG", parameters.ArchiveStorageID, parameters.OrganizationDecisionID)
 			outputs = []OutputTarget{{ID: id, Kind: OutputArchiveCatalog, StorageID: parameters.ArchiveStorageID, RelativePath: "archive-catalog.csv"}}
 		}
 	default:
@@ -268,11 +269,6 @@ func inputsFromOutputs(outputs []StepOutput, originalAssetIDs map[string]string,
 		})
 	}
 	return inputs
-}
-
-func stableExecutionID(prefix string, values ...string) string {
-	digest := sha256.Sum256([]byte(strings.Join(values, "\x00")))
-	return prefix + "-" + hex.EncodeToString(digest[:12])
 }
 
 func stableArchivePackageID(archiveDate, decisionID, discriminator string) string {

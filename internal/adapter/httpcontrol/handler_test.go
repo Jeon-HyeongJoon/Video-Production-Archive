@@ -846,14 +846,6 @@ func (starter *fixedArchiveRunStarter) Start(_ context.Context, request archiveo
 	return starter.result, nil
 }
 
-func (chatOnlyArchivistWorkspace) SubmitTurnWithDriveSelection(_ context.Context, sessionID, turnID, requestID, prompt string, selection *archivistruntime.DriveSelection) (archivistcontrol.TurnRecord, error) {
-	turn, err := archivistruntime.NewTurnWithDriveSelection(turnID, sessionID, requestID, selection)
-	if err != nil {
-		return archivistcontrol.TurnRecord{}, err
-	}
-	return archivistcontrol.TurnRecord{Turn: turn, Prompt: prompt, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}, nil
-}
-
 func (chatOnlyArchivistWorkspace) SubmitTurnWithReferences(_ context.Context, sessionID, turnID, requestID, prompt string, selection *archivistruntime.DriveSelection, work *archivistruntime.WorkReference) (archivistcontrol.TurnRecord, error) {
 	turn, err := archivistruntime.NewTurnWithReferences(turnID, sessionID, requestID, selection, work)
 	if err != nil {
@@ -1396,10 +1388,6 @@ func (workspace fixedArchivistWorkspace) CreateArchivist(context.Context, string
 
 func (workspace fixedArchivistWorkspace) RemoveSession(context.Context, string) error {
 	return errors.New("fixture is read-only")
-}
-
-func (workspace fixedArchivistWorkspace) SubmitTurnWithDriveSelection(context.Context, string, string, string, string, *archivistruntime.DriveSelection) (archivistcontrol.TurnRecord, error) {
-	return archivistcontrol.TurnRecord{}, errors.New("fixture is read-only")
 }
 
 func (workspace fixedArchivistWorkspace) SubmitDiagnosticTurn(context.Context, string, string, string, string, *archivistruntime.WorkReference) (archivistcontrol.TurnRecord, error) {

@@ -589,7 +589,7 @@ func TestAdvisoryTurnPreparesSelectionAndConvertsArchiveStartToActionCard(t *tes
 	if pin.Code != http.StatusOK || pinned.WorkspaceDriveID == "" {
 		t.Fatalf("advisory selection was not fixed: %d %s selection=%+v", pin.Code, pin.Body.String(), pinned)
 	}
-	runID := stableToolTarget("ARCHIVE-RUN", "SESSION-1", "TURN-1", "recordings")
+	const runID = "ARCHIVE-RUN-852c99027eb219c24e658a9d"
 	start := mcpTestRequest(handler, http.MethodPost, "/mcp/v1/call",
 		archiveToolCall("CALL-ADVISORY-START", ToolArchiveRunStart, `{"archive_run_id":"`+runID+`"}`), "secret")
 	if start.Code != http.StatusAccepted || runs.calls != 0 || len(cards) != 1 || cards[0].State != "PENDING" ||

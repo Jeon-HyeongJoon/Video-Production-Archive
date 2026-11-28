@@ -1,28 +1,18 @@
 .PHONY: build build-windows test test-operational requirements requirements-lock ontology visual-deps archive-workspace-golden-update archive-workspace-golden-evidence verify
 
+SHARED_COMMANDS := archive-control classificationcheck archive-media archive-codex archivist-host archive-secret
+CLASSIFICATION_POLICIES := policies/classification-v4.yaml policies/classification.example.yaml
+
 build:
 	mkdir -p bin
-	go build -o bin/archive-control ./cmd/archive-control
-	go build -o bin/classificationcheck ./cmd/classificationcheck
-	cp policies/classification-v4.yaml policies/classification.example.yaml bin/
-	go build -o bin/archive-media ./cmd/archive-media
-	go build -o bin/archive-archivist ./cmd/archive-archivist
-	go build -o bin/archive-codex ./cmd/archive-codex
-	go build -o bin/archivist-host ./cmd/archivist-host
-	go build -o bin/archivist-fixture ./cmd/archivist-fixture
-	go build -o bin/archive-secret ./cmd/archive-secret
-	go build -o bin/archive-tray ./cmd/archive-tray
+	go build -o bin/ $(addprefix ./cmd/,$(SHARED_COMMANDS) archive-archivist archivist-fixture archive-tray)
+	cp $(CLASSIFICATION_POLICIES) bin/
 
 build-windows:
 	mkdir -p bin/windows-amd64
-	GOOS=windows GOARCH=amd64 go build -o bin/windows-amd64/archive-control.exe ./cmd/archive-control
-	GOOS=windows GOARCH=amd64 go build -o bin/windows-amd64/classificationcheck.exe ./cmd/classificationcheck
-	cp policies/classification-v4.yaml policies/classification.example.yaml bin/windows-amd64/
-	GOOS=windows GOARCH=amd64 go build -o bin/windows-amd64/archive-media.exe ./cmd/archive-media
-	GOOS=windows GOARCH=amd64 go build -o bin/windows-amd64/archive-codex.exe ./cmd/archive-codex
-	GOOS=windows GOARCH=amd64 go build -o bin/windows-amd64/archivist-host.exe ./cmd/archivist-host
-	GOOS=windows GOARCH=amd64 go build -o bin/windows-amd64/archive-secret.exe ./cmd/archive-secret
+	GOOS=windows GOARCH=amd64 go build -o bin/windows-amd64/ $(addprefix ./cmd/,$(SHARED_COMMANDS))
 	GOOS=windows GOARCH=amd64 go build -ldflags '-H=windowsgui' -o bin/windows-amd64/archive-tray.exe ./cmd/archive-tray
+	cp $(CLASSIFICATION_POLICIES) bin/windows-amd64/
 
 test:
 	go test ./...

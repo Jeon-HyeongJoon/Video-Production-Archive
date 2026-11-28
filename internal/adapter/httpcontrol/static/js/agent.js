@@ -10,7 +10,7 @@
 import { html, useEffect, useRef, useState, useComputed, batch } from "./lib.js";
 import { label, finishedTurns, formatCount, clockTime, mutation, newID, startArchivistHost } from "./core.js";
 import {
-  ui, store, loaded, mutationsLocked, refresh, allDrives, currentSession, allSessions, hostFor, activeTurn, availability, driveView, driveSelection,
+  ui, loaded, mutationsLocked, refresh, allDrives, currentSession, allSessions, hostFor, activeTurn, availability, driveView, driveSelection,
   selectionRefs, jobOf, workOf, workDrive, workspaces, workTitle, openNewWork,
 } from "./store.js";
 import { route, go } from "./router.js";

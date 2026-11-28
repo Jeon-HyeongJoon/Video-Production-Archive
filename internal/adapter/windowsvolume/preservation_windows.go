@@ -8,6 +8,7 @@ import (
 
 	"golang.org/x/sys/windows"
 	"videoarchive/internal/core/archive"
+	"videoarchive/internal/core/stableid"
 )
 
 // PreservationDevice uses the volume GUID of the opened directory handle.
@@ -56,7 +57,7 @@ func PreservationDevice(root *archive.StorageRoot) (string, error) {
 	}
 	switch d.busType {
 	case 3, 4, 7, 10, 11, 12, 13, 17: // ATA, 1394, USB, SAS, SATA, SD, MMC, NVMe
-		return stableID("disk", strings.ToUpper(strings.TrimSpace(d.serial))), nil
+		return stableid.FromParts("disk", strings.ToUpper(strings.TrimSpace(d.serial))), nil
 	default:
 		return "", ErrObservationFailed
 	}

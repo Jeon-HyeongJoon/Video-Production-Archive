@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -157,11 +158,10 @@ func (publisher *Publisher) PublishPackageRowsMerged(rows []PackageRow, temporar
 		merged[row.PackageID] = row
 	}
 	changed := false
+	reconciler := Reconciler{root: publisher.root}
 	for _, row := range normalized {
 		if row.LayoutVersion == archive.PackageLayoutEventFolder {
-			r := Reconciler{root: publisher.root}
-			current, err := r.currentRow(row)
-			if err != nil || !samePackageRow(current, row) {
+			if matches, err := reconciler.matchesCurrentRow(row); !matches {
 				return organization.ArchiveCatalog{}, errors.Join(ErrCatalogReconciliation, err)
 			}
 		}
@@ -169,8 +169,7 @@ func (publisher *Publisher) PublishPackageRowsMerged(rows []PackageRow, temporar
 			if prior.LayoutVersion == archive.PackageLayoutCompactResultFolder && prior.Revision == row.Revision &&
 				prior.ArchiveState == archive.PackageStored && row.ArchiveState == archive.PackageCommitted {
 				prior.ArchiveState = archive.PackageCommitted
-				current, err := (&Reconciler{root: publisher.root}).currentRow(row)
-				if err != nil || !samePackageRow(prior, row) || !samePackageRow(current, row) {
+				if matches, err := reconciler.matchesCurrentRow(row); !matches || !samePackageRow(prior, row) {
 					return organization.ArchiveCatalog{}, errors.Join(ErrCatalogReconciliation, err)
 				}
 				merged[row.PackageID], changed = row, true
@@ -182,10 +181,8 @@ func (publisher *Publisher) PublishPackageRowsMerged(rows []PackageRow, temporar
 			if row.Revision == prior.Revision {
 				continue
 			}
-			if row.Revision > prior.Revision && row.LayoutVersion != archive.PackageLayoutEventFolder {
-				r := Reconciler{root: publisher.root}
-				current, err := r.currentRow(row)
-				if err != nil || !samePackageRow(current, row) {
+			if row.LayoutVersion != archive.PackageLayoutEventFolder {
+				if matches, err := reconciler.matchesCurrentRow(row); !matches {
 					return organization.ArchiveCatalog{}, errors.Join(ErrCatalogReconciliation, err)
 				}
 			}
@@ -201,6 +198,11 @@ func (publisher *Publisher) PublishPackageRowsMerged(rows []PackageRow, temporar
 		all = append(all, row)
 	}
 	return publisher.publishPackageRows(all, temporaryPath, publishedPath)
+}
+
+func (reconciler *Reconciler) matchesCurrentRow(row PackageRow) (bool, error) {
+	current, err := reconciler.currentRow(row)
+	return err == nil && samePackageRow(current, row), err
 }
 
 func (publisher *Publisher) publishPackageRows(rows []PackageRow, temporaryPath, publishedPath string) (organization.ArchiveCatalog, error) {
@@ -663,7 +665,7 @@ func parsePackageRowsForVerification(payload []byte) ([]PackageRow, error) {
 func parsePackageRowsWithPolicy(payload []byte, requireUnique bool) ([]PackageRow, error) {
 	reader := csv.NewReader(bytes.NewReader(payload))
 	records, err := reader.ReadAll()
-	if err != nil || len(records) == 0 || !equalStrings(records[0], packageHeader) {
+	if err != nil || len(records) == 0 || !slices.Equal(records[0], packageHeader) {
 		return nil, ErrCatalogReconciliation
 	}
 	rows := make([]PackageRow, 0, len(records)-1)
@@ -706,7 +708,7 @@ func packageRowRecord(row PackageRow) []string {
 }
 
 func samePackageRow(left, right PackageRow) bool {
-	return equalStrings(packageRowRecord(left), packageRowRecord(right))
+	return slices.Equal(packageRowRecord(left), packageRowRecord(right))
 }
 
 func payloadDigest(payload []byte) string {

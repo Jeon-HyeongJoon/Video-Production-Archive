@@ -28,12 +28,14 @@ var videoInfoHeader = []string{
 }
 
 func (publisher *Publisher) PublishInitialV2(request InitialRequest) (Package, error) {
-	request.PackageID = strings.TrimSpace(request.PackageID)
-	request.WorkspaceDriveID = strings.TrimSpace(request.WorkspaceDriveID)
-	request.DecisionID = strings.TrimSpace(request.DecisionID)
-	if request.LayoutVersion != FlatLayoutVersion || !packageIDPattern.MatchString(request.PackageID) ||
-		request.WorkspaceDriveID == "" || request.DecisionID == "" ||
-		len(request.Sources) == 0 || request.CreatedAt.IsZero() || !request.Disposition.ProducesMedia() || strings.TrimSpace(request.ProfileReference) == "" {
+	if request.LayoutVersion != FlatLayoutVersion {
+		return Package{}, ErrInvalidRequest
+	}
+	return publisher.publishInitialResultFolder(request)
+}
+
+func (publisher *Publisher) publishInitialResultFolder(request InitialRequest) (Package, error) {
+	if !request.normalize() {
 		return Package{}, ErrInvalidRequest
 	}
 	lock, err := publisher.acquirePackageLock(request.PackageID)
@@ -48,11 +50,7 @@ func (publisher *Publisher) PublishInitialV2(request InitialRequest) (Package, e
 	if err != nil {
 		return Package{}, err
 	}
-	names := make([]string, 0, len(sources))
-	for _, source := range sources {
-		names = append(names, source.OriginalName)
-	}
-	presentation, err := archive.PresentFlatPackage(request.PackageID, request.MediaFolder, names)
+	presentation, err := archive.PresentFlatPackage(request.PackageID, request.MediaFolder, originalNames(sources))
 	if err != nil {
 		return Package{}, ErrInvalidRequest
 	}
@@ -63,13 +61,9 @@ func (publisher *Publisher) PublishInitialV2(request InitialRequest) (Package, e
 	if exists {
 		return Package{}, ErrPackageExists
 	}
-	metadata := Metadata{
-		PackageID: request.PackageID, LayoutVersion: FlatLayoutVersion, Revision: 1,
-		WorkspaceDriveID: request.WorkspaceDriveID, DecisionID: request.DecisionID,
-		ArchiveDate: presentation.ArchiveDate, MediaFolder: presentation.MediaFolder,
-		DisplayName: presentation.DisplayName, VideoFileName: presentation.VideoFileName,
-		Disposition: request.Disposition, ProfileReference: strings.TrimSpace(request.ProfileReference),
-		Sources: sources, CreatedAt: request.CreatedAt.UTC(),
+	metadata := request.initialMetadata(request.LayoutVersion, presentation, sources)
+	if request.LayoutVersion == CompactLayoutVersion {
+		return publisher.publishInitialCompact(metadata, request.Video, presentation.PackageDirectory)
 	}
 	return publisher.publishInitialV2(metadata, request.Video, presentation.PackageDirectory)
 }

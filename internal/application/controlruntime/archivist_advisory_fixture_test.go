@@ -1,3 +1,5 @@
+//go:build windows
+
 package controlruntime_test
 
 import (

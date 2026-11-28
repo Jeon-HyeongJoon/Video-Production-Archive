@@ -13,19 +13,9 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"videoarchive/internal/repositorycheck"
 )
-
-type catalog struct {
-	Requirements []requirement `json:"requirements"`
-}
-
-type requirement struct {
-	ID       string `json:"id"`
-	TestName string `json:"test_name"`
-	TestFile string `json:"test_file"`
-	Status   string `json:"status"`
-	Level    string `json:"level"`
-}
 
 type goTestEvent struct {
 	Time    time.Time `json:"Time"`
@@ -95,13 +85,9 @@ func main() {
 }
 
 func generate(inputPath, catalogPath, outputDirectory string, metadata runMetadata) error {
-	catalogPayload, err := os.ReadFile(catalogPath)
+	entries, err := repositorycheck.ReadCatalog(catalogPath)
 	if err != nil {
-		return fmt.Errorf("read requirement catalog: %w", err)
-	}
-	var entries catalog
-	if err := json.Unmarshal(catalogPayload, &entries); err != nil {
-		return fmt.Errorf("decode requirement catalog: %w", err)
+		return err
 	}
 
 	input, err := os.Open(inputPath)
@@ -160,8 +146,8 @@ func copyRawLog(sourcePath, destinationPath string) error {
 	return nil
 }
 
-func normalize(input io.Reader, requirements []requirement, metadata runMetadata) (runRecord, []testResult, error) {
-	byTestName := make(map[string]requirement, len(requirements))
+func normalize(input io.Reader, requirements []repositorycheck.Requirement, metadata runMetadata) (runRecord, []testResult, error) {
+	byTestName := make(map[string]repositorycheck.Requirement, len(requirements))
 	for _, item := range requirements {
 		if item.TestName != "" {
 			byTestName[item.TestName] = item

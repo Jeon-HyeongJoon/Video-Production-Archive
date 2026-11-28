@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"path"
 	"slices"
 	"sort"
@@ -137,53 +138,26 @@ func (service *Service) Projection(ctx context.Context) ([]DriveView, error) {
 	for _, receipt := range receipts {
 		receiptsByRunID[receipt.ID] = receipt
 	}
-	archiveRunsByDrive := make(map[string]archiverun.State)
-	recoveredPublications := map[string][]job.State{}
-	if snapshots, listErr := listSnapshots(service.jobs); listErr != nil {
-		return nil, listErr
-	} else {
-		for _, snapshot := range snapshots {
-			run, decodeErr := archiverun.Decode(snapshot)
-			if decodeErr != nil {
-				if recovered, err := job.Decode(snapshot); err == nil && recovered.TemplateName == pipeline.ArchivePublicationRecovery().Name {
-					runID, _ := jobArchiveRunAndFolder(recovered)
-					recoveredPublications[runID] = append(recoveredPublications[runID], recovered)
-				}
-				continue
-			}
-			driveID := run.SourceVolumeID
-			current, found := archiveRunsByDrive[driveID]
-			if !found || run.CreatedAt.After(current.CreatedAt) ||
-				(run.CreatedAt.Equal(current.CreatedAt) && run.ID > current.ID) {
-				archiveRunsByDrive[driveID] = run
-			}
-		}
+	snapshots, err := listSnapshots(service.jobs)
+	if err != nil {
+		return nil, err
 	}
-	selectedReceipts := make([]organization.ArchiveOrganizationReceipt, 0, len(archiveRunsByDrive))
-	selectedDrives := make(map[string]bool, len(archiveRunsByDrive))
-	for driveID, run := range archiveRunsByDrive {
-		selectedDrives[driveID] = true
+	index := indexWorkspaceSnapshots(snapshots)
+	selectedReceipts := make([]organization.ArchiveOrganizationReceipt, 0, len(index.runsByDrive))
+	for _, run := range index.runsByDrive {
 		if receipt, found := receiptsByRunID[run.ID]; found {
 			selectedReceipts = append(selectedReceipts, receipt)
 		}
 	}
 	for _, receipt := range latestArchiveRunReceipts(receipts) {
-		if !selectedDrives[receipt.WorkspaceDriveID] {
+		if _, hasRun := index.runsByDrive[receipt.WorkspaceDriveID]; !hasRun {
 			selectedReceipts = append(selectedReceipts, receipt)
 		}
 	}
 	sort.Slice(selectedReceipts, func(i, j int) bool {
 		return selectedReceipts[i].WorkspaceDriveID < selectedReceipts[j].WorkspaceDriveID
 	})
-	transcriptionJobs, err := service.transcriptionJobs()
-	if err != nil {
-		return nil, err
-	}
-	organizationJobs, err := service.organizationJobs()
-	if err != nil {
-		return nil, err
-	}
-	historyByDrive, err := service.workHistory(ctx, receipts, organizationJobs, transcriptionJobs)
+	historyByDrive, err := service.workHistory(ctx, receipts, index.organizationJobs, index.transcriptionJobs)
 	if err != nil {
 		return nil, err
 	}
@@ -204,7 +178,7 @@ func (service *Service) Projection(ctx context.Context) ([]DriveView, error) {
 			state.view.FileCount = len(receipt.Files)
 		}
 		service.projectArchiveRun(&state.view, receipt)
-		for _, j := range recoveredPublications[receipt.ID] {
+		for _, j := range index.recoveredPublications[receipt.ID] {
 			state.projectCatalog(j)
 		}
 		if service.intakeSessions != nil {
@@ -224,7 +198,7 @@ func (service *Service) Projection(ctx context.Context) ([]DriveView, error) {
 			}
 			folderJobID := coordinated.JobID
 			if folderJobID == "" {
-				if resolved, found := organizationJobs[receipt.ID+"\x00"+coordinated.Folder]; found {
+				if resolved, found := index.organizationJobs[receipt.ID+"\x00"+coordinated.Folder]; found {
 					folderJobID = resolved.ID
 				}
 			}
@@ -303,7 +277,8 @@ func (service *Service) Projection(ctx context.Context) ([]DriveView, error) {
 				view.StepState = workflow.Queued
 				view.Stages = append(view.Stages, StageView{ID: "job_pending", State: workflow.Queued, TotalCount: view.VideoCount})
 			}
-			if stageTwo, ok := transcriptionJobs[receipt.ID+"\x00"+coordinated.Folder]; ok {
+			stageTwo, hasStageTwo := index.transcriptionJobs[receipt.ID+"\x00"+coordinated.Folder]
+			if hasStageTwo {
 				for _, stageTwoJob := range stageTwo {
 					state.projectCatalog(stageTwoJob)
 					view.TranscriptQualities = append(view.TranscriptQualities, TranscriptQualities(stageTwoJob)...)
@@ -316,7 +291,7 @@ func (service *Service) Projection(ctx context.Context) ([]DriveView, error) {
 				})
 				view.CanAddTranscription = false
 			}
-			state.view.EventOutputEvidence = append(state.view.EventOutputEvidence, eventOutput(receipt.ID, decision, stageOneJob, packages, transcriptionJobs[receipt.ID+"\x00"+coordinated.Folder])...)
+			state.view.EventOutputEvidence = append(state.view.EventOutputEvidence, eventOutput(receipt.ID, decision, stageOneJob, packages, stageTwo)...)
 			view.Stages = orderedStages(view.Stages)
 			previous, exists := state.folders[coordinated.Folder]
 			if !exists || view.InputRevision > previous.InputRevision ||
@@ -325,7 +300,7 @@ func (service *Service) Projection(ctx context.Context) ([]DriveView, error) {
 			}
 		}
 	}
-	for driveID, run := range archiveRunsByDrive {
+	for driveID, run := range index.runsByDrive {
 		if _, found := receiptsByRunID[run.ID]; found {
 			continue
 		}
@@ -353,7 +328,7 @@ func (service *Service) Projection(ctx context.Context) ([]DriveView, error) {
 	if err := service.mergeInventory(ctx, drives); err != nil {
 		return nil, err
 	}
-	return projectDriveViews(drives, historyByDrive, transcriptionJobs), nil
+	return projectDriveViews(drives, historyByDrive, index.transcriptionJobs), nil
 }
 
 // FolderInventory projects the latest Worker observations independently of work history.
@@ -383,21 +358,11 @@ func projectDriveViews(drives map[string]*projectionDriveState, historyByDrive m
 			state.view.CompletedWork = append(state.view.CompletedWork, history.completed...)
 			state.view.HoldsByArchiveRun = history.holdsByRun
 		}
-		discoveredFolderNames := make([]string, 0, len(state.discoveredFolders))
-		for folder := range state.discoveredFolders {
-			discoveredFolderNames = append(discoveredFolderNames, folder)
-		}
-		sort.Strings(discoveredFolderNames)
-		for _, folder := range discoveredFolderNames {
+		for _, folder := range slices.Sorted(maps.Keys(state.discoveredFolders)) {
 			state.view.DiscoveredFolders = append(state.view.DiscoveredFolders, state.discoveredFolders[folder])
 		}
 		state.view.DiscoveredFolderCount = len(state.view.DiscoveredFolders)
-		folderNames := make([]string, 0, len(state.folders))
-		for folder := range state.folders {
-			folderNames = append(folderNames, folder)
-		}
-		sort.Strings(folderNames)
-		for _, folder := range folderNames {
+		for _, folder := range slices.Sorted(maps.Keys(state.folders)) {
 			state.view.Folders = append(state.view.Folders, state.folders[folder])
 		}
 		state.view.FolderCount = len(state.view.Folders)
@@ -534,7 +499,7 @@ func workOptions(decision organization.OrganizationDecision) []WorkOptionView {
 	return views
 }
 
-func latestArchiveRunReceipts(receipts []organization.ArchiveOrganizationReceipt) []organization.ArchiveOrganizationReceipt {
+func latestArchiveRunReceipts(receipts []organization.ArchiveOrganizationReceipt) map[string]organization.ArchiveOrganizationReceipt {
 	byDrive := make(map[string]organization.ArchiveOrganizationReceipt)
 	for _, receipt := range receipts {
 		current, found := byDrive[receipt.WorkspaceDriveID]
@@ -543,12 +508,7 @@ func latestArchiveRunReceipts(receipts []organization.ArchiveOrganizationReceipt
 			byDrive[receipt.WorkspaceDriveID] = receipt
 		}
 	}
-	latest := make([]organization.ArchiveOrganizationReceipt, 0, len(byDrive))
-	for _, receipt := range byDrive {
-		latest = append(latest, receipt)
-	}
-	sort.Slice(latest, func(i, j int) bool { return latest[i].WorkspaceDriveID < latest[j].WorkspaceDriveID })
-	return latest
+	return byDrive
 }
 
 func (service *Service) mergeInventory(ctx context.Context, drives map[string]*projectionDriveState) error {
@@ -947,30 +907,50 @@ func (service *Service) projectArchiveRun(view *DriveView, receipt organization.
 	view.ArchiveStorageID = archiveRun.ArchiveStorageID
 }
 
-func (service *Service) transcriptionJobs() (map[string][]job.State, error) {
-	result := make(map[string][]job.State)
-	lister, ok := service.jobs.(SnapshotLister)
-	if !ok {
-		return result, nil
+type workspaceSnapshots struct {
+	runsByDrive           map[string]archiverun.State
+	recoveredPublications map[string][]job.State
+	organizationJobs      map[string]job.State
+	transcriptionJobs     map[string][]job.State
+}
+
+func indexWorkspaceSnapshots(snapshots []command.Snapshot) workspaceSnapshots {
+	index := workspaceSnapshots{
+		runsByDrive: make(map[string]archiverun.State), recoveredPublications: make(map[string][]job.State),
+		organizationJobs: make(map[string]job.State), transcriptionJobs: make(map[string][]job.State),
 	}
-	snapshots, err := lister.ListSnapshots()
-	if err != nil {
-		return nil, err
-	}
+	recovery := pipeline.ArchivePublicationRecovery().Name
 	for _, snapshot := range snapshots {
+		if run, err := archiverun.Decode(snapshot); err == nil {
+			current, found := index.runsByDrive[run.SourceVolumeID]
+			if !found || run.CreatedAt.After(current.CreatedAt) || (run.CreatedAt.Equal(current.CreatedAt) && run.ID > current.ID) {
+				index.runsByDrive[run.SourceVolumeID] = run
+			}
+			continue
+		}
 		state, err := job.Decode(snapshot)
-		if err != nil || (state.TemplateName != "archive-transcription" && state.TemplateName != pipeline.ArchiveTranscriptionRecoveryName) {
+		if err != nil {
 			continue
 		}
 		archiveRunID, folder := jobArchiveRunAndFolder(state)
+		if state.TemplateName == recovery {
+			index.recoveredPublications[archiveRunID] = append(index.recoveredPublications[archiveRunID], state)
+			continue
+		}
 		if archiveRunID == "" || folder == "" {
 			continue
 		}
 		key := archiveRunID + "\x00" + folder
-		result[key] = append(result[key], state)
+		switch {
+		case state.TemplateName == "archive-transcription" || state.TemplateName == pipeline.ArchiveTranscriptionRecoveryName:
+			index.transcriptionJobs[key] = append(index.transcriptionJobs[key], state)
+		case strings.HasPrefix(state.TemplateName, "archive-intake-"):
+			if previous, found := index.organizationJobs[key]; !found || state.Revision > previous.Revision {
+				index.organizationJobs[key] = state
+			}
+		}
 	}
-	for key := range result {
-		jobs := result[key]
+	for key, jobs := range index.transcriptionJobs {
 		replaced := make(map[string]bool)
 		for _, item := range jobs {
 			if item.RecoverySource != nil && item.RecoverySource.ActionCode == job.RecoveryActionRetryTranscriptionShortPath {
@@ -984,37 +964,9 @@ func (service *Service) transcriptionJobs() (map[string][]job.State, error) {
 			}
 		}
 		sort.Slice(active, func(i, j int) bool { return active[i].ID < active[j].ID })
-		result[key] = active
+		index.transcriptionJobs[key] = active
 	}
-	return result, nil
-}
-
-func (service *Service) organizationJobs() (map[string]job.State, error) {
-	result := make(map[string]job.State)
-	lister, ok := service.jobs.(SnapshotLister)
-	if !ok {
-		return result, nil
-	}
-	snapshots, err := lister.ListSnapshots()
-	if err != nil {
-		return nil, err
-	}
-	for _, snapshot := range snapshots {
-		state, err := job.Decode(snapshot)
-		if err != nil || !strings.HasPrefix(state.TemplateName, "archive-intake-") {
-			continue
-		}
-		archiveRunID, folder := jobArchiveRunAndFolder(state)
-		if archiveRunID == "" || folder == "" {
-			continue
-		}
-		key := archiveRunID + "\x00" + folder
-		previous, found := result[key]
-		if !found || state.Revision > previous.Revision {
-			result[key] = state
-		}
-	}
-	return result, nil
+	return index
 }
 
 func jobArchiveRunAndFolder(state job.State) (string, string) {

@@ -94,12 +94,7 @@ func (renderer *Renderer) Render(ctx context.Context, request Request) (renderin
 		return rendering.Rendition{}, ErrInvalidRequest
 	}
 	if request.OutputRoot != nil {
-		temporaryArtifactPath, temporaryOK := normalizeArtifactPath(request.TemporaryArtifactPath)
-		temporaryResolved, temporaryErr := request.OutputRoot.ExternalProcessPath(temporaryArtifactPath)
-		publishedResolved, publishedErr := request.OutputRoot.ExternalProcessPath(artifactPath)
-		if !temporaryOK || temporaryArtifactPath == artifactPath || path.Dir(temporaryArtifactPath) != path.Dir(artifactPath) ||
-			temporaryErr != nil || publishedErr != nil || filepath.Clean(temporaryResolved) != filepath.Clean(request.TemporaryOutputPath) ||
-			filepath.Clean(publishedResolved) != filepath.Clean(request.PublishedOutputPath) {
+		if !matchesStorageOutput(request.OutputRoot, request.TemporaryArtifactPath, artifactPath, request.TemporaryOutputPath, request.PublishedOutputPath) {
 			return rendering.Rendition{}, ErrInvalidRequest
 		}
 		if err := request.OutputRoot.MkdirAll(path.Dir(artifactPath), 0o755); err != nil {
@@ -116,13 +111,7 @@ func (renderer *Renderer) Render(ctx context.Context, request Request) (renderin
 	if err := execution.RunVerified(ctx, plan, renderer.runner, renderer.verifier, renderer.publisher); err != nil {
 		return rendering.Rendition{}, errors.Join(ErrRenderFailed, err, removeTemporaryFile(request.OutputRoot, request.TemporaryArtifactPath, request.TemporaryOutputPath))
 	}
-	var size int64
-	var checksum string
-	if request.OutputRoot != nil {
-		size, checksum, err = request.OutputRoot.FileSHA256(artifactPath)
-	} else {
-		size, checksum, err = hashFile(request.PublishedOutputPath)
-	}
+	size, checksum, err := publishedFileHash(request.OutputRoot, artifactPath, request.PublishedOutputPath)
 	if err != nil || size <= 0 {
 		return rendering.Rendition{}, errors.Join(ErrRenderFailed, err)
 	}
@@ -196,6 +185,27 @@ func normalizeArtifactPath(value string) (string, bool) {
 		return "", false
 	}
 	return clean, clean == normalized
+}
+
+// Match the subprocess paths to two distinct files in the same StorageRoot directory.
+func matchesStorageOutput(root *archive.StorageRoot, temporaryArtifact, publishedArtifact, temporaryOutput, publishedOutput string) bool {
+	temporary, ok := normalizeArtifactPath(temporaryArtifact)
+	if !ok || temporary == publishedArtifact || path.Dir(temporary) != path.Dir(publishedArtifact) {
+		return false
+	}
+	temporaryResolved, err := root.ExternalProcessPath(temporary)
+	if err != nil || filepath.Clean(temporaryResolved) != filepath.Clean(temporaryOutput) {
+		return false
+	}
+	publishedResolved, err := root.ExternalProcessPath(publishedArtifact)
+	return err == nil && filepath.Clean(publishedResolved) == filepath.Clean(publishedOutput)
+}
+
+func publishedFileHash(root *archive.StorageRoot, artifactPath, publishedPath string) (int64, string, error) {
+	if root != nil {
+		return root.FileSHA256(artifactPath)
+	}
+	return hashFile(publishedPath)
 }
 
 func hashFile(filePath string) (int64, string, error) {

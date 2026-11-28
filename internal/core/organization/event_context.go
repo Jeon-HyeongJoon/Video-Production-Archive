@@ -314,10 +314,6 @@ func inspectListing(volumeID string, obs worker.StorageObservation, rules *Class
 	return contexts
 }
 
-func editorialPath(folder string) bool {
-	return editorialPathForRules(folder, nil)
-}
-
 func editorialPathForRules(folder string, rules *ClassificationRules) bool {
 	if rules != nil && rules.holdClue(folderKey(folder), "") != "" {
 		return true

@@ -23,7 +23,6 @@ import (
 )
 
 var (
-	ErrOriginalImmutable  = asset.ErrOriginalImmutable
 	ErrInvalidProvenance  = errors.New("derived artifact provenance is incomplete")
 	ErrCommitPrecondition = errors.New("archive commit precondition failed")
 	ErrUnsafeStoragePath  = errors.New("storage path escapes registered root")
@@ -44,12 +43,6 @@ func (state PackageState) Valid() bool {
 }
 
 type OriginalAsset = asset.OriginalAsset
-
-type Supersession = asset.Supersession
-
-func SupersedeOriginal(previous, replacement OriginalAsset) (Supersession, error) {
-	return asset.SupersedeOriginal(previous, replacement)
-}
 
 type Provenance struct {
 	OriginalAssetID      string
@@ -319,22 +312,6 @@ func normalizeSnapshot(snapshot ArchiveSnapshot) (ArchiveSnapshot, error) {
 	return normalized, nil
 }
 
-func ResolveStoragePath(root, requested string) (string, error) {
-	rootResolved, clean, err := normalizeStoragePath(root, requested)
-	if err != nil {
-		return "", ErrUnsafeStoragePath
-	}
-	candidate := filepath.Join(rootResolved, clean)
-	relative, err := filepath.Rel(rootResolved, candidate)
-	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-		return "", ErrUnsafeStoragePath
-	}
-	if err := rejectLinkLikeComponents(rootResolved, relative); err != nil {
-		return "", err
-	}
-	return candidate, nil
-}
-
 // StorageRoot keeps actual file access beneath a registered root. Callers must
 // use this capability instead of resolving a path and opening it separately.
 type StorageRoot struct {
@@ -448,28 +425,16 @@ func (root *StorageRoot) DirectoryHandle() (*os.File, error) { return root.root.
 // capability for an argument-array subprocess. Callers must keep every
 // filesystem operation around the subprocess on the same StorageRoot.
 func (root *StorageRoot) ExternalProcessPath(requested string) (string, error) {
-	if root == nil || root.root == nil {
-		return "", ErrUnsafeStoragePath
-	}
-	_, clean, err := normalizeStoragePath(root.root.Name(), requested)
+	clean, err := root.safeRelative(requested)
 	if err != nil {
-		return "", ErrUnsafeStoragePath
-	}
-	if err := rejectLinkLikeComponents(root.root.Name(), clean); err != nil {
 		return "", err
 	}
 	return filepath.Join(root.root.Name(), filepath.FromSlash(clean)), nil
 }
 
 func (root *StorageRoot) Open(requested string) (*os.File, error) {
-	if root == nil || root.root == nil {
-		return nil, ErrUnsafeStoragePath
-	}
-	_, clean, err := normalizeStoragePath(root.root.Name(), requested)
+	clean, err := root.safeRelative(requested)
 	if err != nil {
-		return nil, ErrUnsafeStoragePath
-	}
-	if err := rejectLinkLikeComponents(root.root.Name(), clean); err != nil {
 		return nil, err
 	}
 	file, err := root.root.Open(clean)
@@ -482,9 +447,6 @@ func (root *StorageRoot) Open(requested string) (*os.File, error) {
 // Create opens a root-confined file for streaming output. The caller owns
 // Sync and Close; all path resolution stays inside this StorageRoot.
 func (root *StorageRoot) Create(requested string, permission os.FileMode) (*os.File, error) {
-	if root == nil || root.root == nil {
-		return nil, ErrUnsafeStoragePath
-	}
 	clean, err := root.safeRelative(requested)
 	if err != nil {
 		return nil, err

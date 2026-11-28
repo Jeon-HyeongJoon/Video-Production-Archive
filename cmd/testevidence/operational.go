@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"videoarchive/internal/repositorycheck"
 )
 
 // Use requirement IDs so renaming or moving a test follows the reviewed catalog.
@@ -25,18 +27,14 @@ var operationalIDs = []string{
 }
 
 func checkOperational(catalogPath, inputPath string, ids []string) error {
-	payload, err := os.ReadFile(catalogPath)
+	entries, err := repositorycheck.ReadCatalog(catalogPath)
 	if err != nil {
 		return err
 	}
-	var entries catalog
-	if err := json.Unmarshal(payload, &entries); err != nil {
-		return err
-	}
-	var selected []requirement
+	var selected []repositorycheck.Requirement
 	var patterns, packages []string
 	for _, id := range ids {
-		index := slices.IndexFunc(entries.Requirements, func(r requirement) bool { return r.ID == id })
+		index := slices.IndexFunc(entries.Requirements, func(r repositorycheck.Requirement) bool { return r.ID == id })
 		if index == -1 {
 			return fmt.Errorf("missing operational requirement %s", id)
 		}
@@ -79,7 +77,7 @@ func checkOperational(catalogPath, inputPath string, ids []string) error {
 	return nil
 }
 
-func requireOperationalPasses(input io.Reader, module string, selected []requirement) error {
+func requireOperationalPasses(input io.Reader, module string, selected []repositorycheck.Requirement) error {
 	type testKey struct{ pkg, name string }
 	required := make(map[testKey]string, len(selected))
 	passed := make(map[testKey]bool)

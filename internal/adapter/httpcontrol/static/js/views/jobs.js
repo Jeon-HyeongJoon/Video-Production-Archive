@@ -7,13 +7,12 @@
 import { html, useEffect, useState, useComputed, batch } from "../lib.js";
 import { label, stageSignal, formatCount, videoCount, formatBytes, itemProgressText, shortTime, dayTime, mutation, newID } from "../core.js";
 import {
-  ui, store, mutationsLocked, refresh, allWork, allDrives, workLane, workTitle, workScopeText, workText, workKind, workIssues, workDrive, workDetail, inspectionPending,
-  jobDetail, jobLane, jobOf, driveView, folderKey, folderState, folderProblem, folderProgress, driveName, isRunning, archiveCandidates,
+  ui, mutationsLocked, refresh, allWork, allDrives, workLane, workTitle, workScopeText, workText, workKind, workIssues, workDrive, workDetail, inspectionPending,
+  jobDetail, jobLane, laneText, LANE_KIND, jobOf, driveView, folderOf, folderState, folderProblem, folderProgress, driveName, isRunning, archiveCandidates,
   folderDiscoveryReady, folderDiscoveryText, startBlocker, archiveCapacityEstimate, openNewWork, prepareDrive, bindSelection, syncDraft, setDraft, resetRunIntent,
 } from "../store.js";
-import { route, go, shared } from "../router.js";
+import { go, useShared } from "../router.js";
 import { StatusIcon, Glyph, GLYPH, Chevron, Swap, Meter, Fold, IssueTags, Empty, Skeleton, useLinger, cssName } from "../ui.js";
-import { laneText } from "./job.js";
 
 const LANES = [
   ["work", "active-jobs", "진행 중", "진행 중인 작업 없음"],
@@ -81,7 +80,7 @@ function WorkBlock({ work, meter, compact }) {
   const shown = useLinger(open);
   const run = work.kind === "ARCHIVE_RUN";
   const href = run ? `#/runs/${encodeURIComponent(work.work_id)}` : `#/jobs/${encodeURIComponent(work.work_id)}`;
-  const isShared = useComputed(() => shared.value?.key === href && shared.value.src === "row" && route.value.full !== href).value;
+  const isShared = useShared(href, "row");
   const job = run ? null : jobOf(work.work_id);
   const toggle = () => {
     const next = new Set(ui.expanded.peek());
@@ -159,7 +158,7 @@ function ChildFolder({ work, current, name, job, movedTo }) {
       <b>${name}</b><span class="state"><${StatusIcon} kind="idle" />새 작업으로 넘김</span><span><i class="faint-id">${movedTo}</i></span><span></span>
     </a>`;
   }
-  const folder = current ? store.folders.get(folderKey(current.workspace_drive_id, name))?.value : null;
+  const folder = current ? folderOf(current.workspace_drive_id, name) : null;
   if (folder) {
     const problem = folderProblem(folder);
     const state = folderState(folder);
@@ -176,7 +175,7 @@ function ChildFolder({ work, current, name, job, movedTo }) {
   const lane = jobLane(job) || "done";
   return html`<a class="child-row" href=${job ? `#/jobs/${encodeURIComponent(job.job_id)}` : `#/runs/${encodeURIComponent(work.work_id)}`} data-folder-id=${name} data-job-id=${job?.job_id || null}>
     <b>${name}</b>
-    <span class="state">${job ? html`<${StatusIcon} kind=${{ done: "done", fault: "fault", work: "work", decide: "decide" }[lane] || "idle"} />${laneText(job)}` : html`<span class="muted">고정 범위</span>`}</span>
+    <span class="state">${job ? html`<${StatusIcon} kind=${LANE_KIND[lane] || "idle"} />${laneText(job)}` : html`<span class="muted">고정 범위</span>`}</span>
     <span></span>
     <span class="job-time">${job ? dayTime(job.last_event_at) : ""}</span>
   </a>`;

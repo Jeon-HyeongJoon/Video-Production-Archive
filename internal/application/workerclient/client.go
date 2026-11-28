@@ -121,10 +121,6 @@ type Client struct {
 	executingResourceClass   vocabulary.ResourceClass
 }
 
-func New(configuration workerconfig.Configuration, secrets SecretResolver, httpClient *http.Client, probe ResourceProbe, now func() time.Time) (*Client, error) {
-	return NewWithExecutor(configuration, secrets, httpClient, probe, now, nil)
-}
-
 func NewWithExecutor(configuration workerconfig.Configuration, secrets SecretResolver, httpClient *http.Client, probe ResourceProbe, now func() time.Time, executor StepExecutor) (*Client, error) {
 	return NewWithExecutorAndStorageProbe(configuration, secrets, httpClient, probe, now, executor, nil)
 }

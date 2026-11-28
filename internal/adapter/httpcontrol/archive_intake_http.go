@@ -58,19 +58,9 @@ func (handler *Handler) archiveIntakeProjection(writer http.ResponseWriter, requ
 			StageOneRemaining: value.StageOneRemaining, StageTwoRemaining: value.StageTwoRemaining,
 			HoldCount: value.HoldCount, EligibleTranscriptionCount: value.EligibleTranscriptionCount,
 			CatalogCountUnknown: value.CatalogCountUnknown, CatalogRowCount: value.CatalogRowCount, CatalogUpdatedAt: value.CatalogUpdatedAt,
+			CompletedWork:         projectCompletedWork(value.CompletedWork),
 			DiscoveredDirectories: value.DiscoveredDirectories,
 			DiscoveredFileCount:   value.DiscoveredFileCount, DiscoveredFolderCount: value.DiscoveredFolderCount,
-		}
-		for _, completed := range value.CompletedWork {
-			projected.CompletedWork = append(projected.CompletedWork, driveCompletedWorkView{
-				ArchiveRunID: completed.ArchiveRunID, Folder: completed.Folder, JobID: completed.JobID,
-				Disposition: string(completed.Disposition), ProfileReference: completed.ProfileReference,
-				SourceVideoCount: completed.SourceVideoCount, ArchiveStorageID: completed.ArchiveStorageID,
-				ArchivePackageID: completed.ArchivePackageID, ArchiveDate: completed.ArchiveDate,
-				ArchiveDisplayName: completed.ArchiveDisplayName, ArchiveVideoFileName: completed.ArchiveVideoFileName,
-				ArchiveRelativePath: completed.ArchiveRelativePath,
-				ArchiveState:        string(completed.ArchiveState), CompletedAt: completed.CompletedAt,
-			})
 		}
 		for _, candidate := range value.StorageCandidates {
 			projected.StorageCandidates = append(projected.StorageCandidates, driveStorageView{

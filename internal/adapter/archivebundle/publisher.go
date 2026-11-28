@@ -105,6 +105,24 @@ type InitialRequest struct {
 	CreatedAt        time.Time
 }
 
+func (request *InitialRequest) normalize() bool {
+	request.PackageID = strings.TrimSpace(request.PackageID)
+	request.WorkspaceDriveID = strings.TrimSpace(request.WorkspaceDriveID)
+	request.DecisionID = strings.TrimSpace(request.DecisionID)
+	request.ProfileReference = strings.TrimSpace(request.ProfileReference)
+	return packageIDPattern.MatchString(request.PackageID) && request.WorkspaceDriveID != "" && request.DecisionID != "" &&
+		len(request.Sources) > 0 && !request.CreatedAt.IsZero() && request.Disposition.ProducesMedia() && request.ProfileReference != ""
+}
+
+func (request InitialRequest) initialMetadata(layout archive.PackageLayoutVersion, presentation archive.PackagePresentation, sources []SourceReference) Metadata {
+	return Metadata{
+		PackageID: request.PackageID, LayoutVersion: layout, Revision: 1, WorkspaceDriveID: request.WorkspaceDriveID,
+		DecisionID: request.DecisionID, ArchiveDate: presentation.ArchiveDate, MediaFolder: presentation.MediaFolder,
+		DisplayName: presentation.DisplayName, VideoFileName: presentation.VideoFileName, Disposition: request.Disposition,
+		ProfileReference: request.ProfileReference, Sources: sources, CreatedAt: request.CreatedAt.UTC(),
+	}
+}
+
 var ErrLayoutPathMismatch = errors.New("archive package metadata output does not match its layout")
 
 type RevisionRequest struct {
@@ -171,11 +189,7 @@ func (publisher *Publisher) PublishInitial(request InitialRequest) (Package, err
 }
 
 func (publisher *Publisher) publishInitialTree(request InitialRequest, undated bool) (Package, error) {
-	request.PackageID = strings.TrimSpace(request.PackageID)
-	request.WorkspaceDriveID = strings.TrimSpace(request.WorkspaceDriveID)
-	request.DecisionID = strings.TrimSpace(request.DecisionID)
-	if !packageIDPattern.MatchString(request.PackageID) || request.WorkspaceDriveID == "" || request.DecisionID == "" ||
-		len(request.Sources) == 0 || request.CreatedAt.IsZero() || !request.Disposition.ProducesMedia() || strings.TrimSpace(request.ProfileReference) == "" {
+	if !request.normalize() {
 		return Package{}, ErrInvalidRequest
 	}
 	lock, err := publisher.acquirePackageLock(request.PackageID)
@@ -187,11 +201,7 @@ func (publisher *Publisher) publishInitialTree(request InitialRequest, undated b
 	if err != nil {
 		return Package{}, err
 	}
-	originalNames := make([]string, 0, len(sources))
-	for _, source := range sources {
-		originalNames = append(originalNames, source.OriginalName)
-	}
-	presentation, err := archive.PresentPackage(request.PackageID, request.MediaFolder, originalNames)
+	presentation, err := archive.PresentPackage(request.PackageID, request.MediaFolder, originalNames(sources))
 	if err != nil {
 		return Package{}, ErrInvalidRequest
 	}
@@ -202,12 +212,7 @@ func (publisher *Publisher) publishInitialTree(request InitialRequest, undated b
 	if _, err := publisher.readCurrent(request.PackageID); err == nil {
 		return Package{}, ErrPackageExists
 	}
-	metadata := Metadata{
-		PackageID: request.PackageID, Revision: 1, WorkspaceDriveID: request.WorkspaceDriveID,
-		DecisionID: request.DecisionID, ArchiveDate: presentation.ArchiveDate, MediaFolder: presentation.MediaFolder,
-		DisplayName: presentation.DisplayName, VideoFileName: presentation.VideoFileName, Disposition: request.Disposition,
-		ProfileReference: strings.TrimSpace(request.ProfileReference), Sources: sources, CreatedAt: request.CreatedAt.UTC(),
-	}
+	metadata := request.initialMetadata(0, presentation, sources)
 	return publisher.publish(metadata, request.Video, nil, presentation.PackageDirectory)
 }
 
@@ -711,6 +716,14 @@ func (publisher *Publisher) loadPackage(current currentDocument) Package {
 		}
 	}
 	return result
+}
+
+func originalNames(sources []SourceReference) []string {
+	names := make([]string, len(sources))
+	for i, source := range sources {
+		names[i] = source.OriginalName
+	}
+	return names
 }
 
 func normalizeSources(source []SourceReference) ([]SourceReference, error) {

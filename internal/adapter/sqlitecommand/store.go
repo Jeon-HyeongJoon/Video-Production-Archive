@@ -672,7 +672,7 @@ func applyJobRecovery(tx *sql.Tx, envelope command.Envelope, next command.Snapsh
 	result, err = tx.Exec(`
 		UPDATE resource_reservations SET released_at = ?
 		WHERE reservation_id = ? AND released_at IS NULL
-	`, formatTime(appliedAt), parameters.ReservationID)
+	`, sqlitebase.FormatTime(appliedAt), parameters.ReservationID)
 	if err != nil {
 		return err
 	}
@@ -748,7 +748,7 @@ func applyJobCancellation(tx *sql.Tx, state job.State, envelope command.Envelope
 				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			`, cancellationID, state.ID, step.Workflow.ID, envelope.CommandID, reservation.workerID,
 				reservation.reservationID, reservation.fencingToken.Int64, envelope.ExpectedRevision,
-				formatTime(step.LastEventAt), envelope.Reason); err != nil {
+				sqlitebase.FormatTime(step.LastEventAt), envelope.Reason); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(`DELETE FROM execution_leases WHERE reservation_id = ?`, reservation.reservationID); err != nil {
@@ -769,7 +769,7 @@ func releaseReservation(tx *sql.Tx, reservationID string, releasedAt time.Time) 
 	if _, err := tx.Exec(`DELETE FROM execution_leases WHERE reservation_id = ?`, reservationID); err != nil {
 		return err
 	}
-	_, err := tx.Exec(`UPDATE resource_reservations SET released_at = ? WHERE reservation_id = ? AND released_at IS NULL`, formatTime(releasedAt), reservationID)
+	_, err := tx.Exec(`UPDATE resource_reservations SET released_at = ? WHERE reservation_id = ? AND released_at IS NULL`, sqlitebase.FormatTime(releasedAt), reservationID)
 	return err
 }
 
@@ -869,7 +869,7 @@ func insertDispatchRecords(tx *sql.Tx, commit command.DispatchCommit) error {
 			memory_bytes, scratch_bytes, created_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, reservation.ID, reservation.JobID, reservation.StepID, reservation.WorkerID, snapshotID,
-		string(reservation.ResourceClass), memoryBytes, scratchBytes, formatTime(reservation.CreatedAt)); err != nil {
+		string(reservation.ResourceClass), memoryBytes, scratchBytes, sqlitebase.FormatTime(reservation.CreatedAt)); err != nil {
 		return dispatch.ErrCapacityUnavailable
 	}
 	for _, deviceID := range reservation.PhysicalDeviceIDs {
@@ -890,8 +890,8 @@ func insertDispatchRecords(tx *sql.Tx, commit command.DispatchCommit) error {
 			expires_at = excluded.expires_at,
 			heartbeat_at = excluded.heartbeat_at,
 			fencing_token = excluded.fencing_token
-	`, reservation.StepID, reservation.ID, commit.Lease.OwnerWorkerID, formatTime(commit.Lease.AcquiredAt),
-		formatTime(commit.Lease.ExpiresAt), formatTime(commit.Lease.HeartbeatAt), commit.Lease.FencingToken); err != nil {
+	`, reservation.StepID, reservation.ID, commit.Lease.OwnerWorkerID, sqlitebase.FormatTime(commit.Lease.AcquiredAt),
+		sqlitebase.FormatTime(commit.Lease.ExpiresAt), sqlitebase.FormatTime(commit.Lease.HeartbeatAt), commit.Lease.FencingToken); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`
@@ -918,8 +918,6 @@ func sqliteInteger(value uint64) (int64, error) {
 	}
 	return int64(value), nil
 }
-
-func formatTime(value time.Time) string { return sqlitebase.FormatTime(value) }
 
 func (store *Store) ClaimWorkerStep(ctx context.Context, workerID string, now time.Time) (workercontrol.Assignment, job.State, error) {
 	tx, err := store.db.BeginTx(ctx, nil)
@@ -1110,20 +1108,20 @@ func (store *Store) SettleWorkerStep(ctx context.Context, report workercontrol.R
 	if _, err := tx.ExecContext(ctx, `DELETE FROM execution_leases WHERE reservation_id = ?`, reservationID); err != nil {
 		return job.State{}, err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE resource_reservations SET released_at = ? WHERE reservation_id = ? AND released_at IS NULL`, formatTime(now), reservationID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE resource_reservations SET released_at = ? WHERE reservation_id = ? AND released_at IS NULL`, sqlitebase.FormatTime(now), reservationID); err != nil {
 		return job.State{}, err
 	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO worker_result_receipts(job_id, step_id, fencing_token, digest, state, settled_at)
 		VALUES (?, ?, ?, ?, ?, ?)
-	`, report.JobID, report.StepID, report.FencingToken, reportDigest, encoded, formatTime(now)); err != nil {
+	`, report.JobID, report.StepID, report.FencingToken, reportDigest, encoded, sqlitebase.FormatTime(now)); err != nil {
 		return job.State{}, err
 	}
 	completionID := commandID + ":completion"
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO worker_completion_outbox(completion_id, job_id, state, created_at)
 		VALUES (?, ?, ?, ?)
-	`, completionID, report.JobID, encoded, formatTime(now)); err != nil {
+	`, completionID, report.JobID, encoded, sqlitebase.FormatTime(now)); err != nil {
 		return job.State{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -1209,7 +1207,7 @@ func (store *Store) MarkWorkerCompletionDelivered(ctx context.Context, completio
 	result, err := store.db.ExecContext(ctx, `
 		UPDATE worker_completion_outbox SET delivered_at = ?, last_error = ''
 		WHERE completion_id = ? AND delivered_at IS NULL
-	`, formatTime(deliveredAt), completionID)
+	`, sqlitebase.FormatTime(deliveredAt), completionID)
 	if err != nil {
 		return err
 	}
@@ -1225,7 +1223,7 @@ func (store *Store) RecordWorkerCompletionFailure(ctx context.Context, completio
 		UPDATE worker_completion_outbox
 		SET attempts = attempts + 1, last_error = ?, last_attempt_at = ?
 		WHERE completion_id = ? AND delivered_at IS NULL
-	`, strings.TrimSpace(message), formatTime(attemptedAt), completionID)
+	`, strings.TrimSpace(message), sqlitebase.FormatTime(attemptedAt), completionID)
 	if err != nil {
 		return err
 	}
@@ -1271,7 +1269,7 @@ func (store *Store) RenewWorkerLease(
 	result, err := tx.ExecContext(ctx, `
 		UPDATE execution_leases SET heartbeat_at = ?, expires_at = ?
 		WHERE step_id = ? AND owner_worker_id = ? AND fencing_token = ? AND expires_at = ?
-	`, formatTime(now), formatTime(renewedUntil), compositeStepID, workerID, fencingToken, expiresText)
+	`, sqlitebase.FormatTime(now), sqlitebase.FormatTime(renewedUntil), compositeStepID, workerID, fencingToken, expiresText)
 	if err != nil {
 		return workercontrol.LeaseRenewal{}, err
 	}
@@ -1438,7 +1436,7 @@ func (store *Store) PendingWorkerCancellation(
 	if _, err := tx.ExecContext(ctx, `
 		INSERT OR IGNORE INTO worker_cancellation_events(cancellation_id, event_type, observed_at, payload)
 		VALUES (?, 'StopDispatched', ?, ?)
-	`, cancellation.ID, formatTime(now), payload); err != nil {
+	`, cancellation.ID, sqlitebase.FormatTime(now), payload); err != nil {
 		return workercontrol.Cancellation{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -1507,7 +1505,7 @@ func (store *Store) SettleWorkerCancellation(ctx context.Context, report workerc
 		if _, err := tx.ExecContext(ctx, `
 			INSERT OR IGNORE INTO worker_cancellation_events(cancellation_id, event_type, observed_at, payload)
 			VALUES (?, 'ExternalEffectUncertain', ?, ?)
-		`, report.CancellationID, formatTime(now), payload); err != nil {
+		`, report.CancellationID, sqlitebase.FormatTime(now), payload); err != nil {
 			return job.State{}, err
 		}
 		if err := tx.Commit(); err != nil {
@@ -1584,13 +1582,13 @@ func (store *Store) SettleWorkerCancellation(ctx context.Context, report workerc
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO worker_cancellation_events(cancellation_id, event_type, observed_at, payload)
 		VALUES (?, 'CancellationSettled', ?, ?)
-	`, report.CancellationID, formatTime(now), payload); err != nil {
+	`, report.CancellationID, sqlitebase.FormatTime(now), payload); err != nil {
 		return job.State{}, err
 	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO worker_completion_outbox(completion_id, job_id, state, created_at)
 		VALUES (?, ?, ?, ?)
-	`, commandID+":completion", report.JobID, change.State, formatTime(now)); err != nil {
+	`, commandID+":completion", report.JobID, change.State, sqlitebase.FormatTime(now)); err != nil {
 		return job.State{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -1760,7 +1758,7 @@ func (store *Store) RecoverExpiredReservations(ctx context.Context, now time.Tim
 			tx.Rollback()
 			return nil, err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE resource_reservations SET released_at = ? WHERE reservation_id = ?`, formatTime(now), value.reservationID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE resource_reservations SET released_at = ? WHERE reservation_id = ?`, sqlitebase.FormatTime(now), value.reservationID); err != nil {
 			tx.Rollback()
 			return nil, err
 		}
@@ -1785,7 +1783,7 @@ func (store *Store) RecordMonitorTransition(ctx context.Context, operation, runI
 	}
 	defer tx.Rollback()
 	result, err := tx.ExecContext(ctx, `INSERT INTO control_monitor_transitions(operation,run_id,revision,cause,observed_at)
- SELECT ?,?,?,?,? WHERE COALESCE((SELECT cause FROM control_monitor_transitions WHERE operation=? AND run_id=? ORDER BY sequence DESC LIMIT 1),'')<>?`, operation, runID, revision, cause, formatTime(at), operation, runID, cause)
+ SELECT ?,?,?,?,? WHERE COALESCE((SELECT cause FROM control_monitor_transitions WHERE operation=? AND run_id=? ORDER BY sequence DESC LIMIT 1),'')<>?`, operation, runID, revision, cause, sqlitebase.FormatTime(at), operation, runID, cause)
 	if err != nil {
 		return false, err
 	}

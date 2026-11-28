@@ -98,7 +98,7 @@ var (
 )
 
 func main() {
-	root, err := repositoryRoot()
+	root, err := repositorycheck.Root()
 	check(err)
 	payload, err := os.ReadFile(filepath.Join(root, "ontology", "terms.json"))
 	check(err)
@@ -126,23 +126,6 @@ func main() {
 		check(fmt.Errorf("ontology failed:\n- %s", strings.Join(problems, "\n- ")))
 	}
 	fmt.Printf("ontology ok: %d terms, %d open questions, %d follow-ups\n", len(entries.Terms), len(entries.Open), len(entries.FollowUps))
-}
-
-func repositoryRoot() (string, error) {
-	directory, err := os.Getwd()
-	if err != nil {
-		return "", err
-	}
-	for {
-		if _, err := os.Stat(filepath.Join(directory, "go.mod")); err == nil {
-			return directory, nil
-		}
-		parent := filepath.Dir(directory)
-		if parent == directory {
-			return "", fmt.Errorf("go.mod not found")
-		}
-		directory = parent
-	}
 }
 
 func validate(entries ontology) []string {

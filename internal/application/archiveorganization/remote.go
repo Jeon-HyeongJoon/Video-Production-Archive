@@ -16,6 +16,7 @@ import (
 	"videoarchive/internal/core/organization"
 	"videoarchive/internal/core/pipeline"
 	"videoarchive/internal/core/resource"
+	"videoarchive/internal/core/stableid"
 	"videoarchive/internal/core/storage"
 	"videoarchive/internal/core/vocabulary"
 	"videoarchive/internal/core/worker"
@@ -64,7 +65,7 @@ func (service *StartService) startWorkerInspection(ctx context.Context, request 
 	if err != nil {
 		return Result{}, err
 	}
-	inspectionJobID := stableID("JOB-INSPECTION", request.ArchiveRunID)
+	inspectionJobID := stableid.FromParts("JOB-INSPECTION", request.ArchiveRunID)
 	if replayed {
 		if existing, loadErr := service.states.Load(inspectionJobID); loadErr == nil {
 			state, decodeErr := job.Decode(existing)
@@ -77,7 +78,7 @@ func (service *StartService) startWorkerInspection(ctx context.Context, request 
 		}
 	}
 	template := pipeline.ArchiveIntakeInspection()
-	manifestID := stableID("MEDIA-INSPECTION", request.ArchiveRunID)
+	manifestID := stableid.FromParts("MEDIA-INSPECTION", request.ArchiveRunID)
 	spec, err := execution.NewStepExecutionSpec(execution.StepExecutionSpec{
 		JobID: inspectionJobID, StepID: "inspect", TemplateName: template.Name, Operation: execution.OperationInspectMedia,
 		Outputs: []execution.OutputTarget{{
@@ -97,7 +98,7 @@ func (service *StartService) startWorkerInspection(ctx context.Context, request 
 		return Result{}, err
 	}
 	if _, err := service.jobs.Execute(command.Envelope{
-		CommandID: stableID("COMMAND", inspectionJobID), CommandType: job.CreateCommand,
+		CommandID: stableid.FromParts("COMMAND", inspectionJobID), CommandType: job.CreateCommand,
 		Actor: command.Actor{Type: vocabulary.ActorSystem, ID: "archive-intake-coordinator"}, RequestedVia: "APPLICATION",
 		TargetID: inspectionJobID, ExpectedRevision: 0, IdempotencyKey: request.IdempotencyKey + ":inspection",
 		Parameters: map[string]any{

@@ -302,7 +302,7 @@ func (service *Service) FailureEvidence(ctx context.Context, reference archivist
 				if source.EvidenceID != evidenceID {
 					continue
 				}
-				evidence := sanitizeFailureEvidenceWithTail(source)
+				evidence := SanitizeFailureEvidenceForDisclosure(source)
 				return FailureDetail{
 					CauseCode: evidence.CauseCode, Summary: evidence.Summary, WorkflowAttempt: evidence.WorkflowAttempt,
 					WorkKind: reference.Kind, WorkID: reference.WorkID, JobID: jobID, StepID: evidence.StepID,
@@ -577,16 +577,14 @@ func diagnosticFact(code, summary string, observedAt time.Time, identity ...stri
 }
 
 func sanitizeFailureEvidence(source corejob.StepFailureEvidence) corejob.StepFailureEvidence {
-	result := sanitizeFailureEvidenceWithTail(source)
-	if result.ProcessLog != nil {
-		copy := *result.ProcessLog
-		copy.SanitizedTail = ""
-		result.ProcessLog = &copy
-	}
+	result := SanitizeFailureEvidenceForDisclosure(source)
+	result.ProcessLog.SanitizedTail = ""
 	return result
 }
 
-func sanitizeFailureEvidenceWithTail(source corejob.StepFailureEvidence) corejob.StepFailureEvidence {
+// SanitizeFailureEvidenceForDisclosure returns the bounded detail intended for
+// an explicit UI disclosure. General diagnostics use the tail-free projection.
+func SanitizeFailureEvidenceForDisclosure(source corejob.StepFailureEvidence) corejob.StepFailureEvidence {
 	result := source
 	result.EvidenceID = safeEvidenceID(source.EvidenceID, source.StepID+"\x00"+strconv.FormatUint(source.FencingToken, 10))
 	result.QCFailure = source.QCFailure.Safe()
@@ -617,12 +615,6 @@ func sanitizeFailureEvidenceWithTail(source corejob.StepFailureEvidence) corejob
 		}
 	}
 	return result
-}
-
-// SanitizeFailureEvidenceForDisclosure returns the bounded detail intended for
-// an explicit UI disclosure. General diagnostics use the tail-free projection.
-func SanitizeFailureEvidenceForDisclosure(source corejob.StepFailureEvidence) corejob.StepFailureEvidence {
-	return sanitizeFailureEvidenceWithTail(source)
 }
 
 func safeProcessTail(value string) string {

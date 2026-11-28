@@ -10,7 +10,7 @@ import {
   label, stageSignal, stateSignal, activeStates, humanWait, formatCount, formatBytes, formatSize, shortTime, clockTime, mutation, newID,
 } from "../core.js";
 import {
-  store, loaded, ui, mutationsLocked, refresh, driveView, folderKey, folderProblem, folderState, folderSignal, folderProgress, openDriveProblems,
+  store, loaded, ui, mutationsLocked, refresh, driveView, folderOf, folderProblem, folderState, folderSignal, folderProgress, openDriveProblems,
   drivePhase, driveName, driveProgress, driveConnection, folderDiscoveryText, isRunning, jobDetail, openNewWork, driveOutcome,
 } from "../store.js";
 import { DiagnoseFailure } from "../agent.js";
@@ -235,7 +235,7 @@ export function DriveOverview({ drive: current, id = "", progressID = "", facts 
 
 // ─── Problems a person resolves here ────────────────────────────────────────
 
-function reasonOf(current, folder, problem) {
+function reasonOf(folder, problem) {
   if (problem.kind === "fault") return `${label("stage", problem.stage.stage_id)} 단계 실패`;
   if (problem.kind === "hold") return (folder.hold_reasons || []).map((reason) => label("hold", reason)).join(" · ") || "처리 방식을 고르기 전";
   if (problem.kind === "device") return `${problem.target || "저장 위치"} 연결 시 자동 재개`;
@@ -359,7 +359,7 @@ function ProblemPanel({ drive: current, folder, problem, entering }) {
     aria-label=${`${shown.title} ${folder.folder}`}>
     <button type="button" class="problem-head" aria-expanded=${open ? "true" : "false"} onClick=${() => { ui.openProblem.value = open ? "" : key; }}>
       <${StatusIcon} kind=${shown.signal} />
-      <span class="problem-line"><b class="problem-title">${folder.folder}</b><span>${shown.kind === "fault" ? reasonOf(current, folder, shown) : `${shown.title} · ${reasonOf(current, folder, shown)}`}</span></span>
+      <span class="problem-line"><b class="problem-title">${folder.folder}</b><span>${shown.kind === "fault" ? reasonOf(folder, shown) : `${shown.title} · ${reasonOf(folder, shown)}`}</span></span>
       <span class="token" hidden=${shown.kind === "fault"}>${shown.token}</span>
       <${Chevron} />
     </button>
@@ -491,7 +491,7 @@ function FolderDetail({ folder, current, driveID }) {
 function FolderRow({ driveID, name, index, sizer }) {
   const open = useComputed(() => ui.openFolder.value === name).value;
   const shown = useLinger(open);
-  const folder = store.folders.get(folderKey(driveID, name))?.value;
+  const folder = folderOf(driveID, name);
   if (!folder) return null;
   const problem = folderProblem(folder);
   const state = folderState(folder);
@@ -625,7 +625,7 @@ export function Folders({ drive: current, names, title = "영상 폴더", id = "
   if (canCalendar) {
     const byDate = new Map();
     for (const name of dated) {
-      const folder = store.folders.get(folderKey(driveID, name))?.value;
+      const folder = folderOf(driveID, name);
       if (!folder) continue;
       const [, year, month, date] = name.match(DATE);
       const key = `${year}-${month}-${date}`;

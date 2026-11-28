@@ -11,7 +11,7 @@ import {
   store, loaded, ui, stale, visibleProblems, acknowledgeProblem, problemSubject, problemPath, workLane, workTitle, workDrive, driveNameOf, workspaces,
   workText, workKind, workIssues, workHref, startVisit,
 } from "./store.js";
-import { route, menus, go, shared, onRoute } from "./router.js";
+import { route, menus, go, useShared, onRoute } from "./router.js";
 import { StatusIcon, Glyph, GLYPH, Swap, IssueTags, cssName } from "./ui.js";
 import { AgentPane, openAgentCard } from "./agent.js";
 import { JobsScreen, NewWorkScreen } from "./views/jobs.js";
@@ -21,10 +21,6 @@ import { DriveScreen } from "./views/drive.js";
 import { ConnectionsScreen } from "./views/connections.js";
 import { SearchScreen } from "./views/search.js";
 import { SettingsScreen } from "./views/settings.js";
-
-// isShared marks the element a navigation started from, so it and the next
-// screen's heading move as one title.
-export const useShared = (key, src) => useComputed(() => shared.value?.key === key && shared.value.src === src && route.value.full !== key).value;
 
 function WorkspaceCard({ work }) {
   const href = workHref(work);

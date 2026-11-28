@@ -144,7 +144,7 @@ func (store *Store) PutToolCall(ctx context.Context, record archivistcontrol.Too
 		INSERT INTO archivist_tool_calls(tool_call_id, session_id, turn_id, updated_at, payload)
 		VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT(tool_call_id) DO UPDATE SET updated_at = excluded.updated_at, payload = excluded.payload
-	`, record.Call.ID, record.SessionID, record.TurnID, formatTime(record.Call.UpdatedAt), payload)
+	`, record.Call.ID, record.SessionID, record.TurnID, sqlitebase.FormatTime(record.Call.UpdatedAt), payload)
 	if err != nil {
 		return err
 	}
@@ -415,7 +415,7 @@ func (store *Store) RejectActionCard(ctx context.Context, rejection archivistcon
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO archivist_action_card_rejections(action_card_id, actor_id, reason, rejected_at)
 		VALUES (?, ?, ?, ?)
-	`, rejection.ActionCardID, rejection.ActorID, rejection.Reason, formatTime(rejection.RejectedAt)); err != nil {
+	`, rejection.ActionCardID, rejection.ActorID, rejection.Reason, sqlitebase.FormatTime(rejection.RejectedAt)); err != nil {
 		return err
 	}
 	card.State = "REJECTED"
@@ -439,7 +439,7 @@ func (store *Store) CreateSession(ctx context.Context, record archivistcontrol.S
 	}
 	_, err = store.db.ExecContext(ctx, `
 		INSERT INTO archivist_sessions(session_id, archivist_host_id, created_at, payload) VALUES (?, ?, ?, ?)
-	`, record.Session.ID, record.Session.ArchivistHostID, formatTime(record.CreatedAt), payload)
+	`, record.Session.ID, record.Session.ArchivistHostID, sqlitebase.FormatTime(record.CreatedAt), payload)
 	return err
 }
 
@@ -550,7 +550,7 @@ func (store *Store) CreateTurn(ctx context.Context, record archivistcontrol.Turn
 	_, err = store.db.ExecContext(ctx, `
 		INSERT INTO archivist_turns(turn_id, session_id, state, created_at, updated_at, payload)
 		VALUES (?, ?, ?, ?, ?, ?)
-	`, record.Turn.ID, record.Turn.SessionID, record.Turn.State, formatTime(record.CreatedAt), formatTime(record.UpdatedAt), payload)
+	`, record.Turn.ID, record.Turn.SessionID, record.Turn.State, sqlitebase.FormatTime(record.CreatedAt), sqlitebase.FormatTime(record.UpdatedAt), payload)
 	return err
 }
 
@@ -578,8 +578,12 @@ func (store *Store) ListTurns(ctx context.Context, sessionID string) ([]archivis
 }
 
 func (store *Store) Turn(ctx context.Context, turnID string) (archivistcontrol.TurnRecord, error) {
+	return scanTurn(store.db.QueryRowContext(ctx, `SELECT payload FROM archivist_turns WHERE turn_id = ?`, turnID))
+}
+
+func scanTurn(row *sql.Row) (archivistcontrol.TurnRecord, error) {
 	var payload []byte
-	if err := store.db.QueryRowContext(ctx, `SELECT payload FROM archivist_turns WHERE turn_id = ?`, turnID).Scan(&payload); errors.Is(err, sql.ErrNoRows) {
+	if err := row.Scan(&payload); errors.Is(err, sql.ErrNoRows) {
 		return archivistcontrol.TurnRecord{}, archivistcontrol.ErrTurnNotFound
 	} else if err != nil {
 		return archivistcontrol.TurnRecord{}, err
@@ -779,82 +783,47 @@ func (store *Store) ClaimTurn(ctx context.Context, archivistHostID string, now t
 }
 
 func (store *Store) PrepareDelivery(ctx context.Context, turnID, archivistHostID string, fencingToken uint64, now time.Time, requestID string) (archivistcontrol.TurnRecord, bool, error) {
-	return store.mutateTurn(ctx, turnID, now, func(turn archivistruntime.Turn) (archivistruntime.Turn, bool, error) {
+	return store.mutateTurn(ctx, turnID, now, func(_ *sql.Tx, turn archivistruntime.Turn) (archivistruntime.Turn, bool, error) {
 		return archivistruntime.PrepareTurnDelivery(turn, archivistHostID, fencingToken, now, requestID)
 	})
 }
 
 func (store *Store) ApplyRuntimeEvent(ctx context.Context, turnID, archivistHostID string, fencingToken uint64, now time.Time, event archivistruntime.RuntimeEvent) (archivistcontrol.TurnRecord, bool, error) {
-	tx, err := store.db.BeginTx(ctx, nil)
-	if err != nil {
-		return archivistcontrol.TurnRecord{}, false, err
-	}
-	defer tx.Rollback()
-	var payload []byte
-	if err := tx.QueryRowContext(ctx, `SELECT payload FROM archivist_turns WHERE turn_id = ?`, turnID).Scan(&payload); errors.Is(err, sql.ErrNoRows) {
-		return archivistcontrol.TurnRecord{}, false, archivistcontrol.ErrTurnNotFound
-	} else if err != nil {
-		return archivistcontrol.TurnRecord{}, false, err
-	}
-	record, err := decodeTurn(payload)
-	if err != nil {
-		return archivistcontrol.TurnRecord{}, false, err
-	}
-	turn, changed, err := archivistruntime.ReduceRuntimeEvent(record.Turn, archivistHostID, fencingToken, now, event)
-	if err != nil {
-		return archivistcontrol.TurnRecord{}, false, err
-	}
-	if !changed {
-		return record, false, nil
-	}
-	entry, hasEntry, err := archivistruntime.TurnEntryFromRuntimeEvent(event, now)
-	if err != nil {
-		return archivistcontrol.TurnRecord{}, false, err
-	}
-	if hasEntry {
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO archivist_turn_entries(turn_id, cursor, kind, created_at, summary, code)
-			VALUES (?, ?, ?, ?, ?, ?)
-		`, turnID, entry.Cursor, entry.Kind, formatTime(entry.CreatedAt), entry.Summary, entry.Code); err != nil {
-			return archivistcontrol.TurnRecord{}, false, err
+	return store.mutateTurn(ctx, turnID, now, func(tx *sql.Tx, turn archivistruntime.Turn) (archivistruntime.Turn, bool, error) {
+		next, changed, err := archivistruntime.ReduceRuntimeEvent(turn, archivistHostID, fencingToken, now, event)
+		if err != nil || !changed {
+			return next, changed, err
 		}
-	}
-	record.Turn = turn
-	record.UpdatedAt = now
-	if err := updateTurn(ctx, tx, record); err != nil {
-		return archivistcontrol.TurnRecord{}, false, err
-	}
-	if err := tx.Commit(); err != nil {
-		return archivistcontrol.TurnRecord{}, false, err
-	}
-	return record, true, nil
+		entry, hasEntry, err := archivistruntime.TurnEntryFromRuntimeEvent(event, now)
+		if err == nil && hasEntry {
+			_, err = tx.ExecContext(ctx, `
+				INSERT INTO archivist_turn_entries(turn_id, cursor, kind, created_at, summary, code)
+				VALUES (?, ?, ?, ?, ?, ?)
+			`, turnID, entry.Cursor, entry.Kind, sqlitebase.FormatTime(entry.CreatedAt), entry.Summary, entry.Code)
+		}
+		return next, changed, err
+	})
 }
 
 func (store *Store) RenewTurnLease(ctx context.Context, turnID, archivistHostID string, fencingToken uint64, now time.Time, ttl time.Duration) (archivistcontrol.TurnRecord, error) {
-	record, _, err := store.mutateTurn(ctx, turnID, now, func(turn archivistruntime.Turn) (archivistruntime.Turn, bool, error) {
+	record, _, err := store.mutateTurn(ctx, turnID, now, func(_ *sql.Tx, turn archivistruntime.Turn) (archivistruntime.Turn, bool, error) {
 		renewed, renewErr := archivistruntime.RenewTurnLease(turn, archivistHostID, fencingToken, now, ttl)
 		return renewed, renewErr == nil, renewErr
 	})
 	return record, err
 }
 
-func (store *Store) mutateTurn(ctx context.Context, turnID string, now time.Time, mutate func(archivistruntime.Turn) (archivistruntime.Turn, bool, error)) (archivistcontrol.TurnRecord, bool, error) {
+func (store *Store) mutateTurn(ctx context.Context, turnID string, now time.Time, mutate func(*sql.Tx, archivistruntime.Turn) (archivistruntime.Turn, bool, error)) (archivistcontrol.TurnRecord, bool, error) {
 	tx, err := store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return archivistcontrol.TurnRecord{}, false, err
 	}
 	defer tx.Rollback()
-	var payload []byte
-	if err := tx.QueryRowContext(ctx, `SELECT payload FROM archivist_turns WHERE turn_id = ?`, turnID).Scan(&payload); errors.Is(err, sql.ErrNoRows) {
-		return archivistcontrol.TurnRecord{}, false, archivistcontrol.ErrTurnNotFound
-	} else if err != nil {
-		return archivistcontrol.TurnRecord{}, false, err
-	}
-	record, err := decodeTurn(payload)
+	record, err := scanTurn(tx.QueryRowContext(ctx, `SELECT payload FROM archivist_turns WHERE turn_id = ?`, turnID))
 	if err != nil {
 		return archivistcontrol.TurnRecord{}, false, err
 	}
-	turn, changed, err := mutate(record.Turn)
+	turn, changed, err := mutate(tx, record.Turn)
 	if err != nil {
 		return archivistcontrol.TurnRecord{}, false, err
 	}
@@ -879,7 +848,7 @@ func updateTurn(ctx context.Context, tx *sql.Tx, record archivistcontrol.TurnRec
 	}
 	_, err = tx.ExecContext(ctx, `
 		UPDATE archivist_turns SET state = ?, updated_at = ?, payload = ? WHERE turn_id = ?
-	`, record.Turn.State, formatTime(record.UpdatedAt), payload, record.Turn.ID)
+	`, record.Turn.State, sqlitebase.FormatTime(record.UpdatedAt), payload, record.Turn.ID)
 	return err
 }
 
@@ -894,5 +863,3 @@ func decodeTurn(payload []byte) (archivistcontrol.TurnRecord, error) {
 	err := json.Unmarshal(payload, &record)
 	return record, err
 }
-
-func formatTime(value time.Time) string { return sqlitebase.FormatTime(value) }

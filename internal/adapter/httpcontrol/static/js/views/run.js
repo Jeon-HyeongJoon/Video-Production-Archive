@@ -6,17 +6,16 @@
 import { html, useComputed } from "../lib.js";
 import { label, formatCount, videoCount, itemProgressText, shortTime, dayTime } from "../core.js";
 import {
-  ui, store, workOf, workDetail, workDrive, workPhase, workTitle, workScopeText, workText, workKind, driveProblems, folderKey, folderState,
-  folderProgress, jobLane, jobMedia, jobOf, inspectionPending,
+  ui, workOf, workDetail, workDrive, workPhase, workTitle, workScopeText, workText, workKind, driveProblems, folderOf, folderState,
+  folderProgress, jobLane, laneText, LANE_KIND, jobMedia, jobOf, inspectionPending,
 } from "../store.js";
 import { DiagnoseFailure } from "../agent.js";
 import { route } from "../router.js";
 import { StatusIcon, Glyph, GLYPH, Chevron, Swap, Meter, Fold, Presence, Crumbs, Fact, Empty, Skeleton, useLinger } from "../ui.js";
 import { DriveOverview, Problems, RedoFolder, TranscriptQuality, StatusLine, titleShared, useOpenProblem } from "./drive.js";
-import { MediaTable, laneText } from "./job.js";
+import { MediaTable } from "./job.js";
 
 const ROLE = { INSPECTION: "원본 확인", FOLDER: "폴더 처리", TRANSCRIPTION: "자막·텍스트" };
-const LANE_KIND = { fault: "fault", decide: "decide", work: "work", resource: "idle", paused: "idle", queue: "idle", done: "done" };
 
 const archiveBadge = (state) => html`<b class="archive-badge" data-state=${state}>${state === "COMMITTED" ? "보존 완료" : "저장 완료"}</b>`;
 
@@ -83,7 +82,7 @@ function HistoricalTranscriptReviews({ children }) {
 
 // RunningJobs are the folders working now, the same rows as the 진행 중 lane.
 function RunningJobs({ drive: current }) {
-  const running = current.scope.filter((name) => folderState(store.folders.get(folderKey(current.workspace_drive_id, name))?.value || {}).signal === "work");
+  const running = current.scope.filter((name) => folderState(folderOf(current.workspace_drive_id, name) || {}).signal === "work");
   const counts = { queued: 0, done: 0 };
   for (const folder of current.folders) {
     const state = folderState(folder);
@@ -104,7 +103,7 @@ function RunningJobs({ drive: current }) {
 }
 
 function FolderJobRow({ driveID, name }) {
-  const folder = store.folders.get(folderKey(driveID, name))?.value;
+  const folder = folderOf(driveID, name);
   if (!folder) return null;
   const stage = folder.transcription_job_id ? "자막·텍스트 만들기" : "영상 정리·저장";
   // A resource wait shows as waiting; its reason stays in the folder's steps.
@@ -184,7 +183,7 @@ function Scope({ names, count, current, error }) {
     <${Fold} open=${open}>
       <div class="table scope-table" role="table">
         ${names?.length ? names.map((name) => {
-          const folder = current ? store.folders.get(folderKey(current.workspace_drive_id, name))?.value : null;
+          const folder = current ? folderOf(current.workspace_drive_id, name) : null;
           const state = folder ? folderState(folder) : null;
           return html`<div class="trow scope-row" role="row" key=${name} data-folder-id=${name}>
             <b>${name}</b>${state ? html`<span class="state"><${StatusIcon} kind=${folder.archive_state ? "done" : state.signal} />${folder.archive_state ? (folder.archive_state === "COMMITTED" ? "보존 완료" : "저장 완료") : state.word}</span>` : html`<span></span>`}

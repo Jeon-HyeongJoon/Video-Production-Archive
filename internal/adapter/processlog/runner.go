@@ -31,10 +31,6 @@ type Policy struct {
 	MaxTotalBytes int64
 }
 
-func DefaultPolicy() Policy {
-	return Policy{MaxFileBytes: 4 << 20, TailBytes: 12 << 10, Retention: 14 * 24 * time.Hour, MaxTotalBytes: 256 << 20}
-}
-
 func (policy Policy) valid() bool {
 	return policy.MaxFileBytes >= 1024 && policy.MaxFileBytes <= 64<<20 &&
 		policy.TailBytes >= 512 && policy.TailBytes <= 16<<10 && policy.Retention >= time.Hour &&

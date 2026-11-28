@@ -68,12 +68,7 @@ func (extractor *AudioExtractor) Extract(ctx context.Context, request AudioReque
 		return audio.AudioArtifact{}, ErrInvalidRequest
 	}
 	if request.OutputRoot != nil {
-		temporaryArtifactPath, temporaryOK := normalizeArtifactPath(request.TemporaryArtifactPath)
-		temporaryResolved, temporaryErr := request.OutputRoot.ExternalProcessPath(temporaryArtifactPath)
-		publishedResolved, publishedErr := request.OutputRoot.ExternalProcessPath(artifactPath)
-		if !temporaryOK || temporaryArtifactPath == artifactPath || path.Dir(temporaryArtifactPath) != path.Dir(artifactPath) ||
-			temporaryErr != nil || publishedErr != nil || filepath.Clean(temporaryResolved) != filepath.Clean(request.TemporaryOutputPath) ||
-			filepath.Clean(publishedResolved) != filepath.Clean(request.PublishedOutputPath) {
+		if !matchesStorageOutput(request.OutputRoot, request.TemporaryArtifactPath, artifactPath, request.TemporaryOutputPath, request.PublishedOutputPath) {
 			return audio.AudioArtifact{}, ErrInvalidRequest
 		}
 		if err := request.OutputRoot.MkdirAll(path.Dir(artifactPath), 0o755); err != nil {
@@ -126,13 +121,7 @@ func (extractor *AudioExtractor) Extract(ctx context.Context, request AudioReque
 	if err := execution.RunVerified(ctx, plan, extractor.runner, extractor.verifier, extractor.publisher); err != nil {
 		return audio.AudioArtifact{}, errors.Join(ErrAudioExtractionFailed, err)
 	}
-	var size int64
-	var checksum string
-	if request.OutputRoot != nil {
-		size, checksum, err = request.OutputRoot.FileSHA256(artifactPath)
-	} else {
-		size, checksum, err = hashFile(request.PublishedOutputPath)
-	}
+	size, checksum, err := publishedFileHash(request.OutputRoot, artifactPath, request.PublishedOutputPath)
 	if err != nil || size <= 0 {
 		return audio.AudioArtifact{}, errors.Join(ErrAudioExtractionFailed, err)
 	}

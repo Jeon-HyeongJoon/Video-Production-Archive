@@ -4,12 +4,14 @@ import (
 	"errors"
 	"net/url"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
 	"videoarchive/internal/core/asset"
 	"videoarchive/internal/core/intake"
 	"videoarchive/internal/core/mediaanalysis"
+	"videoarchive/internal/core/stableid"
 	"videoarchive/internal/core/transcription"
 )
 
@@ -54,6 +56,15 @@ type InspectedMedia struct {
 	Observation intake.InputFileObservation   `json:"observation"`
 	Original    asset.OriginalAsset           `json:"original"`
 	Inspection  mediaanalysis.MediaInspection `json:"inspection"`
+}
+
+// InspectionIDs returns the persisted identities used by both local and remote inspection.
+// A new run of the same selection reuses the observation and original, with a new inspection.
+func InspectionIDs(runID, sessionID string, inputRevision uint64, relativePath string) (observationID, assetID, inspectionID string) {
+	revision := strconv.FormatUint(inputRevision, 10)
+	return stableid.FromParts("OBSERVATION", sessionID, revision, relativePath),
+		stableid.FromParts("ASSET", sessionID, revision, relativePath),
+		stableid.FromParts("INSPECTION", runID, sessionID, revision, relativePath)
 }
 
 func NewStepOutputRecord(

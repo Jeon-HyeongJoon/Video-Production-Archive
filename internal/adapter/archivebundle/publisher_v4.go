@@ -103,11 +103,7 @@ func (p *Publisher) PublishInitialEvent(r EventInitialRequest) (Package, error) 
 			sources[i] = byID[clip.OriginalAssetID]
 		}
 	}
-	names := make([]string, 0, len(sources))
-	for _, s := range sources {
-		names = append(names, s.OriginalName)
-	}
-	presentation, err := archive.PresentPackage(r.PackageID, r.MediaFolder, names)
+	presentation, err := archive.PresentPackage(r.PackageID, r.MediaFolder, originalNames(sources))
 	if err != nil {
 		return Package{}, err
 	}

@@ -23,6 +23,7 @@ import (
 	"videoarchive/internal/core/pipeline"
 	"videoarchive/internal/core/rendering"
 	"videoarchive/internal/core/resource"
+	"videoarchive/internal/core/stableid"
 	"videoarchive/internal/core/vocabulary"
 )
 
@@ -91,26 +92,40 @@ func NewInspectedCoordinator(catalog Catalog, receipts ReceiptStore, jobs JobBus
 	return &Coordinator{catalog: catalog, receipts: receipts, jobs: jobs}, nil
 }
 
-func (coordinator *Coordinator) Execute(ctx context.Context, request Request) (Result, error) {
-	if request.Session == nil || request.Session.Root == nil || strings.TrimSpace(request.ArchiveRunID) == "" ||
+func (request Request) validate() error {
+	if request.Session == nil || strings.TrimSpace(request.ArchiveRunID) == "" ||
 		strings.TrimSpace(request.IdempotencyKey) == "" || request.InputRevision == 0 || strings.TrimSpace(request.ActorID) == "" ||
-		request.StartedAt.IsZero() || request.Session.Session.ID == "" || request.Session.Session.CandidateRevision == 0 ||
+		request.StartedAt.IsZero() || request.Session.Session.ID == "" ||
 		request.Session.Session.WorkspaceDriveID == "" || request.Session.Session.PhysicalDeviceID == "" ||
 		request.Session.Session.StorageID == "" || request.Session.Session.WorkerID == "" ||
 		strings.TrimSpace(request.ArchiveStorageID) == "" || request.FolderScope.ValidateStart(request.InputRevision) != nil ||
 		(request.ExecutionPriority != resource.Background && request.ExecutionPriority != resource.Immediate) {
+		return ErrInvalidRequest
+	}
+	return nil
+}
+
+func (coordinator *Coordinator) replayReceipt(ctx context.Context, key, digest string) (Result, error) {
+	stored, found, err := coordinator.receipts.FindReceipt(ctx, key)
+	if err != nil || !found {
+		return Result{}, err
+	}
+	if stored.InputDigest != digest {
+		return Result{}, command.ErrIdempotencyConflict
+	}
+	return Result{Receipt: stored, Replayed: true}, nil
+}
+
+func (coordinator *Coordinator) Execute(ctx context.Context, request Request) (Result, error) {
+	if err := request.validate(); err != nil {
+		return Result{}, err
+	}
+	if request.Session.Root == nil || request.Session.Session.CandidateRevision == 0 {
 		return Result{}, ErrInvalidRequest
 	}
 	digest := requestDigest(request)
-	stored, found, err := coordinator.receipts.FindReceipt(ctx, request.IdempotencyKey)
-	if err != nil {
-		return Result{}, err
-	}
-	if found {
-		if stored.InputDigest != digest {
-			return Result{}, command.ErrIdempotencyConflict
-		}
-		return Result{Receipt: stored, Replayed: true}, nil
+	if result, err := coordinator.replayReceipt(ctx, request.IdempotencyKey, digest); err != nil || result.Replayed {
+		return result, err
 	}
 	scanner, err := mediafolder.NewScanner(request.Session.Root)
 	if err != nil {
@@ -157,24 +172,15 @@ func (coordinator *Coordinator) Execute(ctx context.Context, request Request) (R
 // ExecuteInspected continues one ArchiveRun from immutable Worker observations.
 // It never opens the source Storage on Control.
 func (coordinator *Coordinator) ExecuteInspected(ctx context.Context, request Request, inspected []execution.InspectedMedia) (Result, error) {
-	if request.Session == nil || strings.TrimSpace(request.ArchiveRunID) == "" || strings.TrimSpace(request.IdempotencyKey) == "" ||
-		request.InputRevision == 0 || strings.TrimSpace(request.ActorID) == "" || request.StartedAt.IsZero() ||
-		request.Session.Session.ID == "" || request.Session.Session.WorkspaceDriveID == "" || request.Session.Session.PhysicalDeviceID == "" ||
-		request.Session.Session.StorageID == "" || request.Session.Session.WorkerID == "" || strings.TrimSpace(request.ArchiveStorageID) == "" ||
-		request.FolderScope.ValidateStart(request.InputRevision) != nil || len(inspected) == 0 ||
-		(request.ExecutionPriority != resource.Background && request.ExecutionPriority != resource.Immediate) {
+	if err := request.validate(); err != nil {
+		return Result{}, err
+	}
+	if len(inspected) == 0 {
 		return Result{}, ErrInvalidRequest
 	}
 	digest := requestDigest(request)
-	stored, found, err := coordinator.receipts.FindReceipt(ctx, request.IdempotencyKey)
-	if err != nil {
-		return Result{}, err
-	}
-	if found {
-		if stored.InputDigest != digest {
-			return Result{}, command.ErrIdempotencyConflict
-		}
-		return Result{Receipt: stored, Replayed: true}, nil
+	if result, err := coordinator.replayReceipt(ctx, request.IdempotencyKey, digest); err != nil || result.Replayed {
+		return result, err
 	}
 	byFolder := make(map[string][]execution.InspectedMedia, len(request.FolderScope.FolderIDs()))
 	for _, item := range inspected {
@@ -183,9 +189,8 @@ func (coordinator *Coordinator) ExecuteInspected(ctx context.Context, request Re
 			item.Inspection.ObservedBy != request.Session.Session.WorkerID || item.Original.RegisteredBy != request.ActorID {
 			return Result{}, ErrInvalidRequest
 		}
-		identity := []string{request.Session.Session.ID, strconv.FormatUint(request.InputRevision, 10), item.Observation.RelativePath}
-		if item.Observation.ID != stableID("OBSERVATION", identity...) || item.Original.ID != stableID("ASSET", identity...) ||
-			item.Inspection.ID != stableID("INSPECTION", append([]string{request.ArchiveRunID}, identity...)...) {
+		observationID, assetID, inspectionID := execution.InspectionIDs(request.ArchiveRunID, request.Session.Session.ID, request.InputRevision, item.Observation.RelativePath)
+		if item.Observation.ID != observationID || item.Original.ID != assetID || item.Inspection.ID != inspectionID {
 			return Result{}, ErrInvalidRequest
 		}
 		byFolder[item.Folder] = append(byFolder[item.Folder], item)
@@ -243,7 +248,7 @@ func (coordinator *Coordinator) settleFolders(ctx context.Context, request Reque
 		inputs := folderInputs[folderID]
 		decision, err := organization.Classify(organization.AutoRequest{
 			CameraOriginals: originals, EventContext: request.Contexts[folderID],
-			DecisionID:       stableID("DECISION", request.ArchiveRunID, request.Session.Session.ID, strconv.FormatUint(request.InputRevision, 10), folderID),
+			DecisionID:       stableid.FromParts("DECISION", request.ArchiveRunID, request.Session.Session.ID, strconv.FormatUint(request.InputRevision, 10), folderID),
 			WorkspaceDriveID: request.Session.Session.WorkspaceDriveID, Folder: folderID,
 			InputRevision: request.InputRevision, Inputs: inputs, Policy: policy, DecidedAt: request.StartedAt,
 		})
@@ -302,10 +307,7 @@ func (coordinator *Coordinator) intakeFile(ctx context.Context, request Request,
 	if err != nil || size <= 0 {
 		return organization.CoordinatedFile{}, organization.Input{}, err
 	}
-	identity := []string{request.Session.Session.ID, strconv.FormatUint(request.InputRevision, 10), relativePath}
-	observationID := stableID("OBSERVATION", identity...)
-	assetID := stableID("ASSET", identity...)
-	inspectionID := stableID("INSPECTION", append([]string{request.ArchiveRunID}, identity...)...)
+	observationID, assetID, inspectionID := execution.InspectionIDs(request.ArchiveRunID, request.Session.Session.ID, request.InputRevision, relativePath)
 	observation, err := coreintake.NewInputFileObservation(coreintake.InputFileObservation{
 		ID: observationID, StorageID: request.Session.Session.StorageID, WorkspaceDriveID: request.Session.Session.WorkspaceDriveID,
 		RelativePath: relativePath, OriginalName: path.Base(relativePath), SizeBytes: size, Checksum: checksum,
@@ -390,7 +392,7 @@ func (coordinator *Coordinator) createFolderJob(request Request, decision organi
 		completedControlSteps = []string{"source_timeline"}
 	}
 	result, err := coordinator.jobs.Execute(command.Envelope{
-		CommandID: stableID("COMMAND", jobID), CommandType: job.CreateCommand,
+		CommandID: stableid.FromParts("COMMAND", jobID), CommandType: job.CreateCommand,
 		Actor: command.Actor{Type: vocabulary.ActorSystem, ID: "archive-intake-coordinator"}, RequestedVia: "APPLICATION",
 		TargetID: jobID, ExpectedRevision: 0, IdempotencyKey: request.IdempotencyKey + ":job:" + decision.Folder,
 		Parameters: map[string]any{
@@ -413,7 +415,7 @@ func (coordinator *Coordinator) createFolderJob(request Request, decision organi
 // in one ArchiveRun. Resolved HOLD decisions reuse this identity so projections
 // never have to choose a Job from a different run by recency or list order.
 func FolderJobID(archiveRunID, intakeSessionID string, inputRevision uint64, folder string) string {
-	return stableID("JOB", strings.TrimSpace(archiveRunID), strings.TrimSpace(intakeSessionID), strconv.FormatUint(inputRevision, 10), strings.TrimSpace(folder))
+	return stableid.FromParts("JOB", strings.TrimSpace(archiveRunID), strings.TrimSpace(intakeSessionID), strconv.FormatUint(inputRevision, 10), strings.TrimSpace(folder))
 }
 
 func firstWorkerSpec(archiveRunID, jobID, templateName, sourceStorageID, workingStorageID string, decision organization.OrganizationDecision) (execution.StepExecutionSpec, error) {
@@ -461,25 +463,19 @@ func firstWorkerSpec(archiveRunID, jobID, templateName, sourceStorageID, working
 	switch decision.Disposition {
 	case vocabulary.OrganizationAsIs:
 		stepID, operation = "qc", execution.OperationQCRendition
-		parameters.SelectedProfileReference = decision.ProfileReference
 		for _, input := range decision.Inputs {
-			assessmentID := stableID("QC", decision.ID, input.OriginalAssetID)
+			assessmentID := stableid.FromParts("QC", decision.ID, input.OriginalAssetID)
 			outputs = append(outputs, execution.OutputTarget{
 				ID: assessmentID, Kind: execution.OutputQCAssessment, StorageID: workingStorageID,
 				RelativePath:    path.Join("staging", jobID, "qc", assessmentID+".json"),
 				OriginalAssetID: input.OriginalAssetID,
 			})
 		}
-		parameters.SourceTimeline = nil
-		return execution.NewStepExecutionSpec(execution.StepExecutionSpec{
-			JobID: jobID, StepID: stepID, TemplateName: templateName, Operation: operation,
-			Inputs: inputs, Outputs: outputs, ProfileReference: decision.ProfileReference, Parameters: parameters,
-		})
 	case vocabulary.OrganizationRenderRecordings:
 		stepID, operation = "render", execution.OperationRenderRecording
 		outputs = make([]execution.OutputTarget, 0, len(decision.Inputs))
 		for _, input := range decision.Inputs {
-			renditionID := stableID("RENDITION", decision.ID, input.OriginalAssetID)
+			renditionID := stableid.FromParts("RENDITION", decision.ID, input.OriginalAssetID)
 			outputs = append(outputs, execution.OutputTarget{
 				ID: renditionID, Kind: execution.OutputRendition, StorageID: workingStorageID,
 				RelativePath:    path.Join("staging", jobID, "render", renditionID+".mp4"),
@@ -488,16 +484,16 @@ func firstWorkerSpec(archiveRunID, jobID, templateName, sourceStorageID, working
 		}
 	case vocabulary.OrganizationCompileSourceSequence:
 		stepID, operation = "sequence_render", execution.OperationRenderSourceSequence
-		timelineID := stableID("TIMELINE", decision.ID)
+		timelineID := stableid.FromParts("TIMELINE", decision.ID)
 		timeline, err := organization.BuildSourceTimeline(timelineID, 1, decision)
 		if err != nil {
 			return execution.StepExecutionSpec{}, err
 		}
 		parameters.SourceTimeline = &timeline
-		renditionID := stableID("RENDITION", decision.ID, timeline.ID)
+		renditionID := stableid.FromParts("RENDITION", decision.ID, timeline.ID)
 		outputs = []execution.OutputTarget{
 			{ID: renditionID, Kind: execution.OutputRendition, StorageID: workingStorageID, RelativePath: path.Join("staging", jobID, "sequence_render", renditionID+".mp4")},
-			{ID: stableID("MARKERS", decision.ID, timeline.ID), Kind: execution.OutputCutMarkers, StorageID: workingStorageID, RelativePath: path.Join("staging", jobID, "sequence_render", renditionID+".markers.json")},
+			{ID: stableid.FromParts("MARKERS", decision.ID, timeline.ID), Kind: execution.OutputCutMarkers, StorageID: workingStorageID, RelativePath: path.Join("staging", jobID, "sequence_render", renditionID+".markers.json")},
 		}
 	default:
 		return execution.StepExecutionSpec{}, ErrInvalidRequest
@@ -535,9 +531,4 @@ func requestDigest(request Request) string {
 	}
 	digest := sha256.Sum256([]byte(strings.Join(values, "\x00")))
 	return hex.EncodeToString(digest[:])
-}
-
-func stableID(prefix string, values ...string) string {
-	digest := sha256.Sum256([]byte(strings.Join(values, "\x00")))
-	return prefix + "-" + hex.EncodeToString(digest[:12])
 }

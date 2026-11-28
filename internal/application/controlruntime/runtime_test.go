@@ -2058,20 +2058,6 @@ func testExecutionOperation(kind vocabulary.ProcessingKind) (execution.Operation
 	}
 }
 
-func waitForJobState(t *testing.T, handler http.Handler, jobID, state string, timeout time.Duration) {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		response := runtimeRequest(handler, http.MethodGet, "/api/v1/jobs/"+jobID, "", nil, "", "")
-		if response.Code == http.StatusOK && strings.Contains(response.Body.String(), `"step_state":"`+state+`"`) {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	response := runtimeRequest(handler, http.MethodGet, "/api/v1/jobs/"+jobID, "", nil, "", "")
-	t.Fatalf("Job %s did not reach %s: %d %s", jobID, state, response.Code, response.Body.String())
-}
-
 func waitForJobStateOrWorkerError(t *testing.T, handler http.Handler, jobID, state string, timeout time.Duration, errorsSeen <-chan error) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)

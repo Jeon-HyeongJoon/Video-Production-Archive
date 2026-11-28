@@ -43,51 +43,10 @@ type CompactDocument struct {
 }
 
 func (publisher *Publisher) PublishInitialCompact(request InitialRequest) (Package, error) {
-	request.PackageID = strings.TrimSpace(request.PackageID)
-	request.WorkspaceDriveID = strings.TrimSpace(request.WorkspaceDriveID)
-	request.DecisionID = strings.TrimSpace(request.DecisionID)
-	if request.LayoutVersion != CompactLayoutVersion || !packageIDPattern.MatchString(request.PackageID) ||
-		request.WorkspaceDriveID == "" || request.DecisionID == "" || len(request.Sources) == 0 ||
-		request.CreatedAt.IsZero() || !request.Disposition.ProducesMedia() ||
-		strings.TrimSpace(request.ProfileReference) == "" {
+	if request.LayoutVersion != CompactLayoutVersion {
 		return Package{}, ErrInvalidRequest
 	}
-	lock, err := publisher.acquirePackageLock(request.PackageID)
-	if err != nil {
-		return Package{}, err
-	}
-	defer lock.Close()
-	if _, err := publisher.readCurrent(request.PackageID); err == nil {
-		return Package{}, ErrPackageExists
-	}
-	sources, err := normalizeSources(request.Sources)
-	if err != nil {
-		return Package{}, err
-	}
-	names := make([]string, 0, len(sources))
-	for _, source := range sources {
-		names = append(names, source.OriginalName)
-	}
-	presentation, err := archive.PresentFlatPackage(request.PackageID, request.MediaFolder, names)
-	if err != nil {
-		return Package{}, ErrInvalidRequest
-	}
-	exists, err := publisher.archive.Exists(presentation.PackageDirectory)
-	if err != nil {
-		return Package{}, err
-	}
-	if exists {
-		return Package{}, ErrPackageExists
-	}
-	metadata := Metadata{
-		PackageID: request.PackageID, LayoutVersion: CompactLayoutVersion, Revision: 1,
-		WorkspaceDriveID: request.WorkspaceDriveID, DecisionID: request.DecisionID,
-		ArchiveDate: presentation.ArchiveDate, MediaFolder: presentation.MediaFolder,
-		DisplayName: presentation.DisplayName, VideoFileName: presentation.VideoFileName,
-		Disposition: request.Disposition, ProfileReference: strings.TrimSpace(request.ProfileReference),
-		Sources: sources, CreatedAt: request.CreatedAt.UTC(),
-	}
-	return publisher.publishInitialCompact(metadata, request.Video, presentation.PackageDirectory)
+	return publisher.publishInitialResultFolder(request)
 }
 
 func (publisher *Publisher) ReviseCompact(request RevisionRequest) (Package, error) {

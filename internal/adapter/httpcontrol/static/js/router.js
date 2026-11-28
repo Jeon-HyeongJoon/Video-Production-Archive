@@ -10,7 +10,7 @@
 // A move between them runs as a View Transition whose direction follows the
 // depth of the two screens: deeper slides forward, shallower slides back.
 
-import { signal } from "./lib.js";
+import { signal, useComputed } from "./lib.js";
 import { transition, settle } from "./motion.js";
 
 export const menus = [
@@ -43,6 +43,7 @@ export const route = signal(parseRoute(location.hash));
 // shared names where a navigation started ({ key, src }): that element and the
 // destination heading carry one view-transition name and move as one title.
 export const shared = signal(null);
+export const useShared = (key, src) => useComputed(() => shared.value?.key === key && shared.value.src === src && route.value.full !== key).value;
 
 const DEPTH = { create: 1, jobs: 1, connections: 1, search: 1, settings: 1, run: 2, drive: 2, job: 3 };
 const moved = new Set();

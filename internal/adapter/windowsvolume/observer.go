@@ -2,8 +2,6 @@ package windowsvolume
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"sort"
 	"strconv"
@@ -12,6 +10,7 @@ import (
 	"time"
 
 	"videoarchive/internal/core/device"
+	"videoarchive/internal/core/stableid"
 )
 
 var ErrObservationFailed = errors.New("windows volume observation failed")
@@ -73,15 +72,15 @@ func (observer *Observer) Poll(ctx context.Context, workerID string, observedAt 
 			volumeUniqueID == "" || fileSystem == "" || !validDriveRoot(root) {
 			return nil, ErrObservationFailed
 		}
-		physicalID := stableID("physical", strings.ToUpper(serial), strings.ToUpper(model), strconv.FormatUint(value.PhysicalCapacityBytes, 10))
-		volumeID := stableID("volume", physicalID, strings.ToUpper(volumeUniqueID), fileSystem)
+		physicalID := stableid.FromParts("physical", strings.ToUpper(serial), strings.ToUpper(model), strconv.FormatUint(value.PhysicalCapacityBytes, 10))
+		volumeID := stableid.FromParts("volume", physicalID, strings.ToUpper(volumeUniqueID), fileSystem)
 		if _, exists := next[volumeID]; exists {
 			return nil, ErrObservationFailed
 		}
 		next[volumeID] = device.ConnectedVolume{
 			PhysicalDeviceID:      physicalID,
 			VolumeID:              volumeID,
-			StorageID:             stableID("source", volumeID),
+			StorageID:             stableid.FromParts("source", volumeID),
 			ArchiveStorageID:      device.AttachedArchiveStorageID(volumeID),
 			Serial:                serial,
 			Model:                 model,
@@ -148,9 +147,4 @@ func attachedDataBus(busType uint32, removable bool) bool {
 func validDriveRoot(root string) bool {
 	return len(root) == 3 && root[1] == ':' && (root[2] == '\\' || root[2] == '/') &&
 		((root[0] >= 'A' && root[0] <= 'Z') || (root[0] >= 'a' && root[0] <= 'z'))
-}
-
-func stableID(prefix string, values ...string) string {
-	digest := sha256.Sum256([]byte(strings.Join(values, "\x00")))
-	return prefix + "-" + hex.EncodeToString(digest[:12])
 }

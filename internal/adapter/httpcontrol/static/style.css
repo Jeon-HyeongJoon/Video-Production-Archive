@@ -9,9 +9,9 @@
   color-scheme:dark;
   --canvas:#151515;--surface:#1b1b1b;--raised:#212121;--sunken:#272727;--line:#343434;--hair:#2b2b2b;--strong:#4d4d4d;
   --ink:#e0e0e0;--soft:#c4c4c4;--muted:#a6a6a6;--idle:#737373;
-  --fault:#e5484d;--fault-ink:#ff8589;--fault-soft:#2b1415;
-  --decide:#f0b13a;--decide-ink:#f5c56b;--decide-soft:#2a210f;
-  --done:#3db97a;--done-ink:#63d498;--done-soft:#0f2419;--on-done:#062012;--progress-fill:var(--done);
+  --fault:#e5484d;--fault-soft:#2b1415;
+  --decide:#f0b13a;--decide-soft:#2a210f;
+  --done:#3db97a;--done-ink:#63d498;--on-done:#062012;--progress-fill:var(--done);
   --btn:#e0e0e0;--btn-ink:#151515;--side-shadow:-12px 0 32px rgba(0,0,0,.45);--scrim:rgba(0,0,0,.55);
   --bubble:#f2f2f2;--bubble-ink:#151515;--bubble-muted:#5f5f5f;--bubble-line:transparent
 }
@@ -19,9 +19,9 @@
   color-scheme:light;
   --canvas:#fafafa;--surface:#ffffff;--raised:#f7f7f7;--sunken:#f1f1f1;--line:#e5e5e5;--hair:#efefef;--strong:#c9c9c9;
   --ink:#333333;--soft:#4d4d4d;--muted:#666666;--idle:#8a8a8a;
-  --fault:#d93036;--fault-ink:#c0272d;--fault-soft:#fdeeee;
-  --decide:#e8a317;--decide-ink:#8a5a00;--decide-soft:#fdf5e3;
-  --done:#2a9d63;--done-ink:#1d7a4b;--done-soft:#eaf6ef;--on-done:#ffffff;--progress-fill:var(--done-ink);
+  --fault:#d93036;--fault-soft:#fdeeee;
+  --decide:#e8a317;--decide-soft:#fdf5e3;
+  --done:#2a9d63;--done-ink:#1d7a4b;--on-done:#ffffff;--progress-fill:var(--done-ink);
   --btn:#333333;--btn-ink:#ffffff;--side-shadow:-12px 0 32px rgba(0,0,0,.14);--scrim:rgba(0,0,0,.28);
   --bubble:#ffffff;--bubble-ink:#222222;--bubble-muted:#6b6b6b;--bubble-line:#dedede
 }
@@ -62,11 +62,11 @@ summary::-webkit-details-marker{display:none}
 [aria-expanded="true"]>.chev{transform:rotate(180deg)}
 
 /* ─── Signals and status icons: shape, glyph and colour together ─── */
-[data-signal="fault"]{--signal:var(--fault);--signal-ink:var(--fault-ink);--signal-soft:var(--fault-soft)}
-[data-signal="decide"]{--signal:var(--decide);--signal-ink:var(--decide-ink);--signal-soft:var(--decide-soft)}
-[data-signal="done"]{--signal:var(--done);--signal-ink:var(--done-ink);--signal-soft:var(--done-soft)}
-[data-signal="work"]{--signal:var(--ink);--signal-ink:var(--soft);--signal-soft:var(--sunken)}
-[data-signal="idle"]{--signal:var(--idle);--signal-ink:var(--muted);--signal-soft:var(--sunken)}
+[data-signal="fault"]{--signal:var(--fault)}
+[data-signal="decide"]{--signal:var(--decide)}
+[data-signal="done"]{--signal:var(--done)}
+[data-signal="work"]{--signal:var(--ink)}
+[data-signal="idle"]{--signal:var(--idle)}
 .sicon{width:14px;height:14px;flex:none;overflow:visible}
 .sicon .sicon-shape{stroke:none}
 .sicon .sicon-glyph{fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
@@ -90,7 +90,7 @@ summary::-webkit-details-marker{display:none}
 .issues{display:inline-flex;align-items:center;gap:8px;color:var(--muted);font-size:var(--text-xs);font-weight:600;white-space:nowrap}
 .issues>span{display:inline-flex;align-items:center;gap:4px}
 .issues .sicon{width:11px;height:11px}
-.archive-badge,.badge{padding:0 6px;border-radius:var(--radius);background:var(--sunken);color:var(--soft);font-size:var(--text-xs);font-weight:600;line-height:18px;white-space:nowrap}
+.archive-badge{padding:0 6px;border-radius:var(--radius);background:var(--sunken);color:var(--soft);font-size:var(--text-xs);font-weight:600;line-height:18px;white-space:nowrap}
 .faint-id{color:var(--idle);font-family:var(--mono);font-size:var(--text-xs);font-style:normal;font-weight:500;letter-spacing:.01em}
 
 /* ─── Buttons: pressed feedback inside one frame ─── */

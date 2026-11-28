@@ -58,17 +58,11 @@ func (scanner *Scanner) Discover() ([]Folder, error) {
 	return scanner.DiscoverWithProgressContext(context.Background(), nil)
 }
 
-// DiscoverWithProgress reports immutable snapshots after each directory that
-// adds supported video files. A caller may expose those snapshots as partial
-// discovery, but only the returned complete value is suitable for revisioning.
-func (scanner *Scanner) DiscoverWithProgress(report func([]Folder)) ([]Folder, error) {
-	return scanner.DiscoverWithProgressContext(context.Background(), report)
-}
-
 // DiscoverWithProgressContext stops before reading another directory when the
 // owning volume observation is no longer current. Progress snapshots are
 // spaced geometrically after the first 64 changed directories so a large
 // source does not repeatedly copy its entire inventory at a linear cadence.
+// Progress snapshots are immutable. Only the complete result can be revisioned.
 func (scanner *Scanner) DiscoverWithProgressContext(ctx context.Context, report func([]Folder)) ([]Folder, error) {
 	return scanner.DiscoverInventory(ctx, report, nil)
 }

@@ -3,12 +3,11 @@ package archivecatalog
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/csv"
-	"encoding/hex"
 	"errors"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -64,11 +63,7 @@ func NewPublisher(root *archive.StorageRoot) (*Publisher, error) {
 	return &Publisher{root: root}, nil
 }
 
-func (publisher *Publisher) Publish(request Request) (organization.ArchiveCatalog, error) {
-	return publisher.publish(request, true)
-}
-
-func (publisher *Publisher) publish(request Request, requireTriggerDrive bool) (organization.ArchiveCatalog, error) {
+func (publisher *Publisher) publish(request Request) (organization.ArchiveCatalog, error) {
 	workspaceDriveID := strings.TrimSpace(request.WorkspaceDriveID)
 	temporaryPath, temporaryOK := normalizePath(request.TemporaryPath)
 	publishedPath, publishedOK := normalizePath(request.PublishedPath)
@@ -78,7 +73,7 @@ func (publisher *Publisher) publish(request Request, requireTriggerDrive bool) (
 	}
 	rows := append([]organization.ArchiveCatalogRow(nil), request.Rows...)
 	for index := range rows {
-		if !normalizeRow(&rows[index]) || (requireTriggerDrive && rows[index].WorkspaceDriveID != workspaceDriveID) {
+		if !normalizeRow(&rows[index]) {
 			return organization.ArchiveCatalog{}, ErrInvalidRequest
 		}
 	}
@@ -130,15 +125,14 @@ func (publisher *Publisher) publish(request Request, requireTriggerDrive bool) (
 	reader := csv.NewReader(bytes.NewReader(verified))
 	reader.FieldsPerRecord = len(header)
 	parsed, err := reader.ReadAll()
-	if err != nil || !equalRecords(parsed, records) {
+	if err != nil || !slices.EqualFunc(parsed, records, slices.Equal[[]string]) {
 		return organization.ArchiveCatalog{}, errors.Join(ErrPublishFailed, err)
 	}
 	if err := publisher.root.Rename(temporaryPath, publishedPath); err != nil {
 		return organization.ArchiveCatalog{}, errors.Join(ErrPublishFailed, err)
 	}
-	digest := sha256.Sum256(verified)
 	return organization.ArchiveCatalog{
-		WorkspaceDriveID: workspaceDriveID, Path: publishedPath, RowCount: len(rows), Checksum: hex.EncodeToString(digest[:]),
+		WorkspaceDriveID: workspaceDriveID, Path: publishedPath, RowCount: len(rows), Checksum: payloadDigest(verified),
 	}, nil
 }
 
@@ -186,7 +180,7 @@ func (publisher *Publisher) PublishMerged(request Request) (organization.Archive
 	for _, row := range merged {
 		request.Rows = append(request.Rows, row)
 	}
-	return publisher.publish(request, false)
+	return publisher.publish(request)
 }
 
 func (publisher *Publisher) currentRows(publishedPath string) ([]organization.ArchiveCatalogRow, error) {
@@ -235,10 +229,10 @@ func parseRows(payload []byte) ([]organization.ArchiveCatalogRow, error) {
 	if err != nil || len(records) == 0 {
 		return nil, errors.Join(ErrPublishFailed, err)
 	}
-	if equalStrings(records[0], legacyHeader) {
+	if slices.Equal(records[0], legacyHeader) {
 		return parseLegacyRows(records[1:])
 	}
-	if !equalStrings(records[0], header) {
+	if !slices.Equal(records[0], header) {
 		return nil, ErrPublishFailed
 	}
 	rows := make([]organization.ArchiveCatalogRow, 0, len(records)-1)
@@ -316,18 +310,6 @@ func parseLegacyRows(records [][]string) ([]organization.ArchiveCatalogRow, erro
 		rows = append(rows, row)
 	}
 	return rows, nil
-}
-
-func equalStrings(left, right []string) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for index := range left {
-		if left[index] != right[index] {
-			return false
-		}
-	}
-	return true
 }
 
 func normalizeRow(row *organization.ArchiveCatalogRow) bool {
@@ -480,21 +462,4 @@ func normalizePath(value string) (string, bool) {
 		return "", false
 	}
 	return clean, clean == normalized
-}
-
-func equalRecords(left, right [][]string) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for index := range left {
-		if len(left[index]) != len(right[index]) {
-			return false
-		}
-		for field := range left[index] {
-			if left[index][field] != right[index][field] {
-				return false
-			}
-		}
-	}
-	return true
 }

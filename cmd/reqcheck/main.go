@@ -18,24 +18,6 @@ import (
 	"videoarchive/internal/repositorycheck"
 )
 
-type catalog struct {
-	Version      int           `json:"version"`
-	Requirements []requirement `json:"requirements"`
-}
-
-type requirement struct {
-	ID        string `json:"id"`
-	Design    string `json:"design"`
-	Statement string `json:"statement"`
-	Given     string `json:"given"`
-	When      string `json:"when"`
-	Then      string `json:"then"`
-	TestFile  string `json:"test_file"`
-	TestName  string `json:"test_name"`
-	Status    string `json:"status"`
-	Level     string `json:"level"`
-}
-
 type testRef struct {
 	ID   string
 	File string
@@ -52,14 +34,11 @@ var requirementComment = regexp.MustCompile(`(?m)^Requirement:\s*([A-Z]{3}-[0-9]
 func main() {
 	updateLock := flag.Bool("update-lock", false, "replace the reviewed requirement semantic fingerprint lock")
 	flag.Parse()
-	root, err := repositoryRoot()
+	root, err := repositorycheck.Root()
 	check(err)
 	catalogPath := filepath.Join(root, "requirements", "catalog.json")
-	payload, err := os.ReadFile(catalogPath)
+	entries, err := repositorycheck.ReadCatalog(catalogPath)
 	check(err)
-
-	var entries catalog
-	check(json.Unmarshal(payload, &entries))
 	if entries.Version != 2 {
 		check(fmt.Errorf("unsupported catalog version %d", entries.Version))
 	}
@@ -82,7 +61,7 @@ func main() {
 	fmt.Printf("traceability ok: %d requirements (%d implemented, %d planned), %d one-to-one tests\n", len(entries.Requirements), implemented, planned, len(tests))
 }
 
-func writeSemanticLock(path string, requirements []requirement) error {
+func writeSemanticLock(path string, requirements []repositorycheck.Requirement) error {
 	lock := semanticLock{Version: 1, Requirements: requirementFingerprints(requirements)}
 	payload, err := json.MarshalIndent(lock, "", "  ")
 	if err != nil {
@@ -92,7 +71,7 @@ func writeSemanticLock(path string, requirements []requirement) error {
 	return os.WriteFile(path, payload, 0o644)
 }
 
-func validateSemanticLock(requirements []requirement, lock semanticLock) error {
+func validateSemanticLock(requirements []repositorycheck.Requirement, lock semanticLock) error {
 	if lock.Version != 1 {
 		return fmt.Errorf("unsupported semantic lock version %d", lock.Version)
 	}
@@ -118,7 +97,7 @@ func validateSemanticLock(requirements []requirement, lock semanticLock) error {
 	return nil
 }
 
-func requirementFingerprints(requirements []requirement) map[string]string {
+func requirementFingerprints(requirements []repositorycheck.Requirement) map[string]string {
 	fingerprints := make(map[string]string, len(requirements))
 	for _, req := range requirements {
 		meaning := struct {
@@ -140,23 +119,6 @@ func requirementFingerprints(requirements []requirement) map[string]string {
 		fingerprints[req.ID] = fmt.Sprintf("sha256:%x", digest)
 	}
 	return fingerprints
-}
-
-func repositoryRoot() (string, error) {
-	directory, err := os.Getwd()
-	if err != nil {
-		return "", err
-	}
-	for {
-		if _, err := os.Stat(filepath.Join(directory, "go.mod")); err == nil {
-			return directory, nil
-		}
-		parent := filepath.Dir(directory)
-		if parent == directory {
-			return "", fmt.Errorf("go.mod not found")
-		}
-		directory = parent
-	}
 }
 
 func annotatedTests(root string) ([]testRef, error) {
@@ -198,8 +160,8 @@ func annotatedTests(root string) ([]testRef, error) {
 	return tests, err
 }
 
-func validate(root string, requirements []requirement, tests []testRef) (int, int, error) {
-	byID := make(map[string]requirement, len(requirements))
+func validate(root string, requirements []repositorycheck.Requirement, tests []testRef) (int, int, error) {
+	byID := make(map[string]repositorycheck.Requirement, len(requirements))
 	byTest := make(map[string]string, len(requirements))
 	var problems []string
 	implemented := 0

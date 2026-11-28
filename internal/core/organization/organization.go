@@ -291,28 +291,15 @@ func Classify(request AutoRequest) (decision OrganizationDecision, err error) {
 }
 
 func readyProfile(inspection mediaanalysis.MediaInspection, policy Policy) string {
-	if len(inspection.VideoStreams) == 0 || !contains(inspection.Containers, "mp4") {
+	if !contains(inspection.Containers, "mp4") {
 		return ""
 	}
-	video := inspection.VideoStreams[0]
-	for _, candidate := range inspection.VideoStreams[1:] {
-		if candidate.Index < video.Index {
-			video = candidate
-		}
-	}
-	if video.Codec != "h264" || video.Width > 1920 || video.Height != 1080 || video.BitRate <= 0 {
+	video := primaryVideo(inspection)
+	if video == nil || video.Codec != "h264" || video.Width > 1920 || video.Height != 1080 || video.BitRate <= 0 {
 		return ""
 	}
-	if len(inspection.AudioStreams) > 0 {
-		audio := inspection.AudioStreams[0]
-		for _, candidate := range inspection.AudioStreams[1:] {
-			if candidate.Index < audio.Index {
-				audio = candidate
-			}
-		}
-		if audio.Codec != "aac" {
-			return ""
-		}
+	if audio := primaryAudio(inspection); audio != nil && audio.Codec != "aac" {
+		return ""
 	}
 	for _, target := range []int64{6_000_000, 20_000_000} {
 		lower := target * (1000 - policy.ReadyBitRateTolerancePermille) / 1000
